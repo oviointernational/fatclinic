@@ -3,6 +3,7 @@ import { Invoice, PaymentRecord, Patient } from '../../types';
 import { db } from '../../services/db';
 import { useCurrentUser } from '../../context/AuthContext';
 import { pdfService } from '../../services/pdfService';
+import { useAccess } from '../../hooks/useAccess';
 import { useSyncDb } from '../../hooks/useSyncDb';
 import {
   Receipt,
@@ -19,7 +20,9 @@ export const CentralBilling: React.FC<CentralBillingProps> = ({
   initialTab = 'invoices',
 }) => {
   const currentUser = useCurrentUser();
+  const access = useAccess();
   const syncTick = useSyncDb();
+  const canReceivePayment = access.canReceivePayment();
   const [activeTab, setActiveTab] = useState<'invoices' | 'pricing'>(initialTab);
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<string>('ALL');
@@ -30,6 +33,7 @@ export const CentralBilling: React.FC<CentralBillingProps> = ({
 
   // Payment modal state
   const [activeInvoice, setActiveInvoice] = useState<Invoice | null>(null);
+  const [payType, setPayType] = useState<'full' | 'partial'>('full');
   const [payAmount, setPayAmount] = useState<number>(0);
   const [payMethod, setPayMethod] = useState<PaymentRecord['paymentMethod']>('POS');
 
@@ -48,23 +52,24 @@ export const CentralBilling: React.FC<CentralBillingProps> = ({
     return matchStatus && matchSearch;
   });
 
-  const isFrontDeskController = (['FRONT_DESK','BILLING_OFFICER','ADMINISTRATOR'] as const).includes(currentUser.role as any);
-
   const handleOpenPayment = (inv: Invoice) => {
-    if (!isFrontDeskController) {
-      alert('Front Desk Controlled: Payments are centrally managed by Front Desk / Billing Officer. Please switch workstation role to Front Desk to process payments (all bills are synchronized sitewide).');
+    if (!canReceivePayment) {
+      alert('Payments are processed by staff granted "Receive / part payment". Ask an Administrator to grant that permission under Roles & Permissions.');
       return;
     }
     setActiveInvoice(inv);
+    setPayType('full');
     setPayAmount(inv.balance);
     setPayMethod('POS');
   };
 
   const handleProcessPayment = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!activeInvoice || payAmount <= 0) return;
+    if (!activeInvoice) return;
+    const amount = payType === 'full' ? activeInvoice.balance : Number(payAmount);
+    if (!(amount > 0)) return;
     try {
-      db.recordPayment(activeInvoice.id, Number(payAmount), payMethod, currentUser);
+      db.recordPayment(activeInvoice.id, amount, payMethod, currentUser);
       setActiveInvoice(null);
     } catch (err:any) {
       alert(err.message);
@@ -120,7 +125,7 @@ export const CentralBilling: React.FC<CentralBillingProps> = ({
           <span className="text-slate-400 font-mono text-[10px]">sync #{syncTick} • {invoices.length} invoice(s)</span>
         </div>
         <div className="text-[10px] text-slate-500">
-          {isFrontDeskController ? <span className="font-bold text-emerald-600">You can record payments (Front Desk role)</span> : <span className="font-bold text-amber-600">Read-only: Switch to Front Desk / Billing Officer to collect payments</span>}
+          {canReceivePayment ? <span className="font-bold text-emerald-600">You can record payments</span> : <span className="font-bold text-amber-600">Read-only: requires the "Receive / part payment" permission</span>}
         </div>
       </div>
 
@@ -206,11 +211,11 @@ export const CentralBilling: React.FC<CentralBillingProps> = ({
                         {inv.balance > 0 && (
                           <button
                             onClick={() => handleOpenPayment(inv)}
-                            title={isFrontDeskController ? "Record payment via Front Desk" : "Front Desk Controlled - switch role to Front Desk/Billing Officer"}
-                            className={`flex items-center space-x-1 px-4 py-1.5 rounded-xl text-xs font-bold shadow-sm transition-all ${isFrontDeskController ? 'bg-emerald-600 hover:bg-emerald-700 text-white' : 'bg-slate-300 text-slate-500 cursor-not-allowed opacity-80'}`}
+                            title={canReceivePayment ? "Record a full or partial payment" : "Requires the Receive / part payment permission"}
+                            className={`flex items-center space-x-1 px-4 py-1.5 rounded-xl text-xs font-bold shadow-sm transition-all ${canReceivePayment ? 'bg-emerald-600 hover:bg-emerald-700 text-white' : 'bg-slate-300 text-slate-500 cursor-not-allowed opacity-80'}`}
                           >
                             <CreditCard className="w-3.5 h-3.5" />
-                            <span>Record Payment</span>
+                            <span>Pay / Record Payment</span>
                           </button>
                         )}
                       </div>
@@ -319,16 +324,38 @@ export const CentralBilling: React.FC<CentralBillingProps> = ({
 
             <form onSubmit={handleProcessPayment} className="space-y-3 text-xs">
               <div>
+                <label className="block font-bold text-slate-700 dark:text-slate-300 mb-1">Payment Type:</label>
+                <select
+                  value={payType}
+                  onChange={e => {
+                    const next = e.target.value as 'full' | 'partial';
+                    setPayType(next);
+                    setPayAmount(next === 'full' ? activeInvoice.balance : 0);
+                  }}
+                  className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-dark-surface border border-light-border dark:border-dark-border text-slate-800 dark:text-slate-100 font-bold focus:ring-2 focus:ring-emerald-500"
+                >
+                  <option value="full">Full Payment — settle the entire balance</option>
+                  <option value="partial">Partial Payment — pay an amount now</option>
+                </select>
+              </div>
+
+              <div>
                 <label className="block font-bold text-slate-700 dark:text-slate-300 mb-1">Amount to Pay:</label>
                 <input
                   type="number"
                   required
                   min={1}
                   max={activeInvoice.balance}
-                  value={payAmount}
+                  value={payType === 'full' ? activeInvoice.balance : payAmount}
+                  readOnly={payType === 'full'}
                   onChange={e => setPayAmount(Number(e.target.value))}
-                  className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-dark-surface border border-light-border dark:border-dark-border text-slate-800 dark:text-slate-100 font-bold focus:ring-2 focus:ring-emerald-500"
+                  className={`w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-dark-surface border border-light-border dark:border-dark-border text-slate-800 dark:text-slate-100 font-bold focus:ring-2 focus:ring-emerald-500 ${payType === 'full' ? 'opacity-80 cursor-not-allowed' : ''}`}
                 />
+                <p className="text-[10px] text-slate-400 mt-1">
+                  {payType === 'full'
+                    ? 'The full outstanding balance will be collected.'
+                    : 'Enter any amount up to the outstanding balance.'}
+                </p>
               </div>
 
               <div>

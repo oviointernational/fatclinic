@@ -1,5 +1,5 @@
 import React, { useState, useMemo, useEffect, useRef } from 'react';
-import { Patient, Visit, ClinicalDiagnosis, LabCategory, LabInvestigationDefinition, LabTestOrder, Medication, wardName } from '../../types';
+import { Patient, Visit, ClinicalDiagnosis, LabCategory, LabInvestigationDefinition, LabTestOrder, Medication, RadiologyOrder, PhysiotherapyOrder, wardName } from '../../types';
 import { db } from '../../services/db';
 import { Typeahead } from '../../components/common/Typeahead';
 import { useAccess } from '../../hooks/useAccess';
@@ -56,6 +56,7 @@ import {
   ClipboardList,
   HeartPulse,
   UserCheck,
+  Radio,
   Bed,
   FilePlus2,
   Timer,
@@ -91,6 +92,29 @@ interface LabOrderItem {
   notes?: string;
 }
 
+/** A scan staged on the form, saved with the consultation like a lab order. */
+interface RadiologyOrderItem {
+  id: string;
+  serviceId: string;
+  modality: RadiologyOrder['modality'];
+  investigationName: string;
+  price: number;
+  clinicalNotes?: string;
+}
+
+/** A therapy package staged on the form, saved with the consultation. */
+interface PhysiotherapyOrderItem {
+  id: string;
+  serviceId: string;
+  serviceName: string;
+  category: NonNullable<PhysiotherapyOrder['category']>;
+  sessions: number;
+  /** Package total: unit session fee × sessions. */
+  price: number;
+  unitPrice: number;
+  clinicalIndication?: string;
+}
+
 const DEPARTMENTS: Array<{
   id: LabCategory;
   label: string;
@@ -106,6 +130,37 @@ const DEPARTMENTS: Array<{
   { id: 'HISTOPATHOLOGY', label: '4. Histopathology & Cytology', shortName: 'Histopathology', color: 'bg-purple-600', badgeBg: 'bg-purple-50 dark:bg-purple-950/60', badgeText: 'text-purple-700 dark:text-purple-300', borderActive: 'border-purple-400 dark:border-purple-700' },
   { id: 'MOLECULAR', label: '5. Molecular Biology', shortName: 'Molecular', color: 'bg-indigo-600', badgeBg: 'bg-indigo-50 dark:bg-indigo-950/60', badgeText: 'text-indigo-700 dark:text-indigo-300', borderActive: 'border-indigo-400 dark:border-indigo-700' }
 ];
+
+/**
+ * The imaging modality a priced scan belongs to.
+ *
+ * The tariff directory is the single source of truth for what the clinic can
+ * order and what it costs, and it carries no modality column - the service name
+ * is what tells a chest X-ray from an MRI. Deriving it here (and in the order
+ * row) keeps the scan list in step with whatever Administration adds, instead of
+ * hard-coding four scans that then go stale.
+ */
+const radiologyModalityFor = (name: string): RadiologyOrder['modality'] => {
+  const n = name.toLowerCase();
+  if (n.includes('mri') || n.includes('magnetic resonance')) return 'MRI';
+  if (n.includes('ct') || n.includes('computed tomography')) return 'CT Scan';
+  if (n.includes('echo')) return 'Echocardiogram';
+  if (n.includes('ultrasound') || n.includes('sonograph') || n.includes('uss')) return 'Ultrasound';
+  return 'X-Ray';
+};
+
+/** The therapy stream a priced rehabilitation service belongs to. */
+const physiotherapyCategoryFor = (name: string): NonNullable<PhysiotherapyOrder['category']> => {
+  const n = name.toLowerCase();
+  if (n.includes('neuro') || n.includes('stroke')) return 'Neurological';
+  if (n.includes('sport') || n.includes('injury')) return 'Sports';
+  if (n.includes('pediatric') || n.includes('paediatric') || n.includes('child')) return 'Pediatric';
+  if (n.includes('musculo') || n.includes('spinal') || n.includes('ortho') || n.includes('traction')) return 'Musculoskeletal';
+  return 'General';
+};
+
+const RADIOLOGY_SERVICE_RE = /x-?\s*ray|ultrasound|sonograph|\bct\b|computed tomography|mri|magnetic resonance|echo/i;
+const PHYSIOTHERAPY_SERVICE_RE = /physio|rehab|traction|mobilisation|mobilization|therapy|electrotherapy/i;
 
 // The generic entry types are imported from services/consultationSeed, which owns
 // them because it owns the seeding. `SurgeryHistoryEntry` is imported from
@@ -314,6 +369,8 @@ export const ConsultationForm: React.FC<ConsultationFormProps> = ({
     setShowDiagDlg(false);
     setShowLabDlg(false);
     setShowRxDlg(false);
+    setShowRadDlg(false);
+    setShowPhysioDlg(false);
     setShowMgmtDlg(false);
     setShowNextAppt(false);
     setAiSuggestions([]);
@@ -409,6 +466,12 @@ export const ConsultationForm: React.FC<ConsultationFormProps> = ({
   const [orderClinicalNotes, setOrderClinicalNotes] = useState('');
   const [rxItems, setRxItems] = useState<Array<{ medId: string; dosage: string; route: string; frequency: string; duration: string; quantity: number; instructions: string; }>>([]);
 
+  // Radiology & physiotherapy requests are staged exactly like lab tests and
+  // prescriptions: they become real orders, and therefore invoice items, when the
+  // consultation is saved.
+  const [radiologyItems, setRadiologyItems] = useState<RadiologyOrderItem[]>([]);
+  const [physioItems, setPhysioItems] = useState<PhysiotherapyOrderItem[]>([]);
+
   const [savedSuccess, setSavedSuccess] = useState(false);
   /** Set when a save was refused by the gate, so the doctor is told why. */
   const [saveBlocked, setSaveBlocked] = useState<string | null>(null);
@@ -425,6 +488,17 @@ export const ConsultationForm: React.FC<ConsultationFormProps> = ({
   const labDefs = db.getLabInvestigations();
   const medications = db.getMedications();
   const settings = db.getSettings();
+  // Scan and therapy catalogues come from the Master Pricing Matrix, the same
+  // place the Radiology and Physiotherapy tariff screens read, so a price the
+  // Admin adds there is orderable here without a second list to maintain.
+  const radiologyServices = useMemo(
+    () => db.getServicePrices().filter(s => s.active && (s.id.startsWith('SVC-RAD') || RADIOLOGY_SERVICE_RE.test(s.name))),
+    [syncTick],
+  );
+  const physiotherapyServices = useMemo(
+    () => db.getServicePrices().filter(s => s.active && (s.id.startsWith('SVC-PT') || PHYSIOTHERAPY_SERVICE_RE.test(s.name))),
+    [syncTick],
+  );
 
   // The running totals on this form ARE the patient's bill - they become the
   // invoice the cashier collects - so they are money, and money is limited to
@@ -502,6 +576,36 @@ export const ConsultationForm: React.FC<ConsultationFormProps> = ({
   const [rxDlgInstructions, setRxDlgInstructions] = useState('Take after meals with water');
   // staging for multiple at once inside dialog
   const [rxStaging, setRxStaging] = useState<Array<{ medId:string; dosage:string; route:string; frequency:string; duration:string; quantity:number; instructions:string }>>([]);
+
+  // radiology request dialog
+  const [showRadDlg, setShowRadDlg] = useState(false);
+  const [radDlgPick, setRadDlgPick] = useState('');
+  const [radDlgModality, setRadDlgModality] = useState<RadiologyOrder['modality']>('X-Ray');
+  const [radDlgIndication, setRadDlgIndication] = useState('');
+
+  // physiotherapy request dialog
+  const [showPhysioDlg, setShowPhysioDlg] = useState(false);
+  const [physioDlgPick, setPhysioDlgPick] = useState('');
+  const [physioDlgSessions, setPhysioDlgSessions] = useState(5);
+  const [physioDlgCategory, setPhysioDlgCategory] = useState<NonNullable<PhysiotherapyOrder['category']>>('Musculoskeletal');
+  const [physioDlgIndication, setPhysioDlgIndication] = useState('');
+
+  const radiologyServiceOptions = useMemo(
+    () => radiologyServices.map(s => ({
+      value: s.id,
+      label: s.name,
+      secondary: showMoney ? `${settings.currency}${s.price.toLocaleString()}` : undefined,
+    })),
+    [radiologyServices, showMoney, settings.currency],
+  );
+  const physiotherapyServiceOptions = useMemo(
+    () => physiotherapyServices.map(s => ({
+      value: s.id,
+      label: s.name,
+      secondary: showMoney ? `${settings.currency}${s.price.toLocaleString()} / session` : undefined,
+    })),
+    [physiotherapyServices, showMoney, settings.currency],
+  );
 
   const [showMgmtDlg, setShowMgmtDlg] = useState(false);
   const [mgmtDlgTitle, setMgmtDlgTitle] = useState('Treatment Plan');
@@ -664,6 +768,56 @@ export const ConsultationForm: React.FC<ConsultationFormProps> = ({
     setShowRxDlg(false);
   };
 
+  // radiology request handlers
+  const openRadDlg = () => {
+    if (refuseIfReadOnly()) return;
+    setRadDlgPick('');
+    setRadDlgModality('X-Ray');
+    setRadDlgIndication('');
+    setShowRadDlg(true);
+  };
+  const confirmRadAdd = () => {
+    const svc = radiologyServices.find(s => s.id === radDlgPick);
+    if (!svc) return;
+    const item: RadiologyOrderItem = {
+      id: 'RAD-STG-' + Date.now() + '-' + Math.random().toString(36).substring(2, 6),
+      serviceId: svc.id,
+      modality: radDlgModality,
+      investigationName: svc.name,
+      price: svc.price,
+      clinicalNotes: radDlgIndication.trim() || undefined,
+    };
+    setRadiologyItems(prev => [...prev, item]);
+    setShowRadDlg(false);
+  };
+
+  // physiotherapy request handlers
+  const openPhysioDlg = () => {
+    if (refuseIfReadOnly()) return;
+    setPhysioDlgPick('');
+    setPhysioDlgSessions(5);
+    setPhysioDlgCategory('Musculoskeletal');
+    setPhysioDlgIndication('');
+    setShowPhysioDlg(true);
+  };
+  const confirmPhysioAdd = () => {
+    const svc = physiotherapyServices.find(s => s.id === physioDlgPick);
+    if (!svc) return;
+    const sessions = Math.max(1, Number(physioDlgSessions) || 1);
+    const item: PhysiotherapyOrderItem = {
+      id: 'PT-STG-' + Date.now() + '-' + Math.random().toString(36).substring(2, 6),
+      serviceId: svc.id,
+      serviceName: svc.name,
+      category: physioDlgCategory || physiotherapyCategoryFor(svc.name),
+      sessions,
+      unitPrice: svc.price,
+      price: svc.price * sessions,
+      clinicalIndication: physioDlgIndication.trim() || undefined,
+    };
+    setPhysioItems(prev => [...prev, item]);
+    setShowPhysioDlg(false);
+  };
+
   // management handlers
   const openMgmtAdd = () => { if (refuseIfReadOnly()) return; setMgmtDlgTitle('Treatment Plan'); setMgmtDlgBody(''); setMgmtDlgDate(''); setMgmtDlgCategory('Therapeutics'); setMgmtDlgPriority('Routine'); setEditingMgmtId(null); setShowMgmtDlg(true); };
   const openMgmtEdit = (m: ManagementEntry)=>{ if (refuseIfReadOnly()) return; setMgmtDlgTitle(m.title); setMgmtDlgBody(m.body); setMgmtDlgDate(m.date||''); setMgmtDlgCategory(m.category||'Therapeutics'); setEditingMgmtId(m.id); setShowMgmtDlg(true); };
@@ -809,6 +963,35 @@ export const ConsultationForm: React.FC<ConsultationFormProps> = ({
       }, currentUser);
       setRxItems([]);
     }
+    if (radiologyItems.length > 0) {
+      radiologyItems.forEach(item => {
+        db.createRadiologyOrder({
+          visitId: activeVisit.id,
+          patientId: patient.id,
+          orderedBy: currentUser.name,
+          modality: item.modality,
+          investigationName: item.investigationName,
+          clinicalNotes: item.clinicalNotes || assessment || presentingComplaint,
+          price: item.price,
+        }, currentUser);
+      });
+      setRadiologyItems([]);
+    }
+    if (physioItems.length > 0) {
+      physioItems.forEach(item => {
+        db.createPhysiotherapyOrder({
+          visitId: activeVisit.id,
+          patientId: patient.id,
+          orderedBy: currentUser.name,
+          serviceName: item.serviceName,
+          category: item.category,
+          sessions: item.sessions,
+          price: item.price,
+          clinicalIndication: item.clinicalIndication || assessment || presentingComplaint,
+        }, currentUser);
+      });
+      setPhysioItems([]);
+    }
     db.updateVisitStatus(activeVisit.id, 'In Consultation', currentUser);
     setSavedSuccess(true);
     setTimeout(() => setSavedSuccess(false), 3000);
@@ -820,6 +1003,8 @@ export const ConsultationForm: React.FC<ConsultationFormProps> = ({
     const med = db.getMedicationById(item.medId);
     return sum + (med ? med.unitPrice * item.quantity : 0);
   }, 0);
+  const totalRadPrice = radiologyItems.reduce((sum, item) => sum + item.price, 0);
+  const totalPhysioPrice = physioItems.reduce((sum, item) => sum + item.price, 0);
 
   const [activeConsultTab, setActiveConsultTab] = useState<number>(0);
 
@@ -828,6 +1013,8 @@ export const ConsultationForm: React.FC<ConsultationFormProps> = ({
 
    const visitLabRequests = activeVisit ? db.getLabRequests({ visitId: activeVisit.id }) : [];
   const visitPrescriptions = activeVisit && patient ? db.getPrescriptions(patient.id, activeVisit.id) : [];
+  const visitRadiologyOrders = activeVisit && patient ? db.getRadiologyOrders(patient.id, activeVisit.id) : [];
+  const visitPhysiotherapyOrders = activeVisit && patient ? db.getPhysiotherapyOrders(patient.id, activeVisit.id) : [];
 
   // Which investigation's report is open, if any. Null means none is open, and
   // the dialog treats null as closed - so closing is setting this back to null
@@ -1094,7 +1281,9 @@ export const ConsultationForm: React.FC<ConsultationFormProps> = ({
             { id: 4, label: 'Diagnosis (ICD-10)', activeColor: 'border-rose-500 text-rose-700 dark:text-rose-300 bg-rose-50 dark:bg-rose-950/40' },
             { id: 5, label: 'Lab Orders', activeColor: 'border-amber-500 text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/40' },
             { id: 6, label: 'Prescriptions', activeColor: 'border-purple-500 text-purple-700 dark:text-purple-300 bg-purple-50 dark:bg-purple-950/40' },
-            { id: 7, label: 'Management Plan', activeColor: 'border-teal-600 text-teal-700 dark:text-teal-300 bg-teal-50 dark:bg-teal-950/40' },
+            { id: 7, label: 'Radiology Requests', activeColor: 'border-sky-500 text-sky-700 dark:text-sky-300 bg-sky-50 dark:bg-sky-950/40' },
+            { id: 8, label: 'Physiotherapy Requests', activeColor: 'border-lime-600 text-lime-700 dark:text-lime-300 bg-lime-50 dark:bg-lime-950/40' },
+            { id: 9, label: 'Management Plan', activeColor: 'border-teal-600 text-teal-700 dark:text-teal-300 bg-teal-50 dark:bg-teal-950/40' },
           ].map(tab => (
             <button key={tab.id} onClick={() => setActiveConsultTab(tab.id)} className={`flex-shrink-0 px-4 py-2.5 text-[11px] font-bold rounded-t-xl border-b-2 transition-all duration-150 whitespace-nowrap ${activeConsultTab === tab.id ? tab.activeColor : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-50 dark:hover:bg-dark-surface'}`}>
               {tab.id === 0 ? tab.label : `${tab.id}. ${tab.label}`}
@@ -1552,8 +1741,137 @@ export const ConsultationForm: React.FC<ConsultationFormProps> = ({
 
         {activeConsultTab === 7 && (
           <div className="p-5 rounded-2xl bg-white dark:bg-dark-card border border-light-border dark:border-dark-border shadow-sm space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-light-border dark:border-dark-border pb-3">
+              <div>
+                <div className="flex items-center space-x-2"><Radio className="w-5 h-5 text-sky-500" /><h3 className="text-xs font-extrabold uppercase tracking-wider text-slate-800 dark:text-slate-200">7. Radiology &amp; Imaging Requests</h3></div>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">Request scans from the imaging tariff — the fee is added to the visit bill on save</p>
+              </div>
+              <button type="button" onClick={openRadDlg} className="flex items-center space-x-1.5 px-4 py-2 rounded-xl text-xs font-bold bg-sky-600 hover:bg-sky-700 text-white shadow-sm disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-transparent"><Plus className="w-4 h-4" /><span>Add Scan Request</span></button>
+            </div>
+            <div className="space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-bold text-slate-700 dark:text-slate-300">Staged Scan Requests ({radiologyItems.length}):</span>
+                {radiologyItems.length > 0 && showMoney && <span className="text-xs font-extrabold text-emerald-700 dark:text-emerald-400">Total Imaging Fee: {settings.currency}{totalRadPrice.toLocaleString()}</span>}
+              </div>
+              {radiologyItems.length === 0 ? (
+                <div className="p-6 rounded-xl border-2 border-dashed border-light-border dark:border-dark-border text-center text-xs text-slate-400">
+                  <Radio className="w-6 h-6 mx-auto mb-1 opacity-50" />No imaging requests added yet. Click "Add Scan Request" to order an X-ray, ultrasound, CT, MRI or echocardiogram.
+                </div>
+              ) : (
+                <div className="space-y-2">
+                  {radiologyItems.map(item => (
+                    <div key={item.id} className="p-3 rounded-xl bg-slate-50 dark:bg-dark-surface border border-light-border dark:border-dark-border flex flex-wrap items-center justify-between gap-3 text-xs">
+                      <div className="flex items-center space-x-3 min-w-0">
+                        <span className="text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-sky-100 text-sky-700 dark:bg-sky-950/50 dark:text-sky-300">{item.modality}</span>
+                        <div className="min-w-0">
+                          <div className="font-extrabold text-slate-900 dark:text-white">{item.investigationName}</div>
+                          {item.clinicalNotes && <div className="text-[10px] text-slate-500 truncate">Indication: {item.clinicalNotes}</div>}
+                        </div>
+                      </div>
+                      <div className="flex items-center space-x-3">
+                        {showMoney && <span className="font-extrabold text-emerald-700 dark:text-emerald-400 text-xs">{settings.currency}{item.price.toLocaleString()}</span>}
+                        <button type="button" onClick={() => setRadiologyItems(prev => prev.filter(r => r.id !== item.id))} className="text-rose-500 hover:text-rose-700 p-1 rounded-lg hover:bg-rose-50 dark:hover:bg-rose-950/40"><Trash2 className="w-4 h-4" /></button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+            <div className="space-y-2 pt-2 border-t border-light-border dark:border-dark-border">
+              <span className="text-xs font-extrabold text-slate-700 dark:text-slate-200">Imaging requests for this visit ({visitRadiologyOrders.length}):</span>
+              {visitRadiologyOrders.length === 0 ? (
+                <div className="text-[11px] text-slate-400">No imaging orders on record for this visit yet — new requests appear here after saving.</div>
+              ) : (
+                <div className="space-y-2">
+                  {visitRadiologyOrders.map(order => (
+                    <div key={order.id} className="p-3 rounded-xl border border-light-border dark:border-dark-border bg-white dark:bg-dark-card text-xs flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <div className="font-bold text-slate-800 dark:text-slate-100">{order.investigationName} <span className="font-normal text-slate-500">({order.modality})</span></div>
+                        <div className="text-[10px] text-slate-500">Ordered {new Date(order.orderedAt).toLocaleString()} • {order.orderedBy}</div>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        {showMoney && <span className="font-bold text-emerald-700 dark:text-emerald-400">{settings.currency}{order.price.toLocaleString()}</span>}
+                        <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${order.status === 'Completed' || order.status === 'Report Ready' ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300' : 'bg-amber-100 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300'}`}>{order.status}</span>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {activeConsultTab === 8 && (
+          <div className="p-5 rounded-2xl bg-white dark:bg-dark-card border border-light-border dark:border-dark-border shadow-sm space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-light-border dark:border-dark-border pb-3">
+              <div>
+                <div className="flex items-center space-x-2"><Activity className="w-5 h-5 text-lime-600" /><h3 className="text-xs font-extrabold uppercase tracking-wider text-slate-800 dark:text-slate-200">8. Physiotherapy &amp; Rehabilitation Requests</h3></div>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">Book a therapy package with its session count — the package fee is added to the visit bill on save</p>
+              </div>
+              <button type="button" onClick={openPhysioDlg} className="flex items-center space-x-1.5 px-4 py-2 rounded-xl text-xs font-bold bg-lime-600 hover:bg-lime-700 text-white shadow-sm disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-transparent"><Plus className="w-4 h-4" /><span>Add Physiotherapy Request</span></button>
+            </div>
+            <div className="space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-bold text-slate-700 dark:text-slate-300">Staged Therapy Requests ({physioItems.length}):</span>
+                {physioItems.length > 0 && showMoney && <span className="text-xs font-extrabold text-emerald-700 dark:text-emerald-400">Total Therapy Fee: {settings.currency}{totalPhysioPrice.toLocaleString()}</span>}
+              </div>
+              {physioItems.length === 0 ? (
+                <div className="p-6 rounded-xl border-2 border-dashed border-light-border dark:border-dark-border text-center text-xs text-slate-400">
+                  <Activity className="w-6 h-6 mx-auto mb-1 opacity-50" />No physiotherapy requests added yet. Click "Add Physiotherapy Request" to book a rehabilitation package.
+                </div>
+              ) : (
+                <div className="space-y-2">
+                  {physioItems.map(item => (
+                    <div key={item.id} className="p-3 rounded-xl bg-slate-50 dark:bg-dark-surface border border-light-border dark:border-dark-border flex flex-wrap items-center justify-between gap-3 text-xs">
+                      <div className="flex items-center space-x-3 min-w-0">
+                        <span className="text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-lime-100 text-lime-700 dark:bg-lime-950/50 dark:text-lime-300">{item.category}</span>
+                        <div className="min-w-0">
+                          <div className="font-extrabold text-slate-900 dark:text-white">{item.serviceName}</div>
+                          <div className="text-[10px] text-slate-500">
+                            {item.sessions} session(s) × {settings.currency}{item.unitPrice.toLocaleString()}
+                            {item.clinicalIndication ? ` • ${item.clinicalIndication}` : ''}
+                          </div>
+                        </div>
+                      </div>
+                      <div className="flex items-center space-x-3">
+                        {showMoney && <span className="font-extrabold text-emerald-700 dark:text-emerald-400 text-xs">{settings.currency}{item.price.toLocaleString()}</span>}
+                        <button type="button" onClick={() => setPhysioItems(prev => prev.filter(p => p.id !== item.id))} className="text-rose-500 hover:text-rose-700 p-1 rounded-lg hover:bg-rose-50 dark:hover:bg-rose-950/40"><Trash2 className="w-4 h-4" /></button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+            <div className="space-y-2 pt-2 border-t border-light-border dark:border-dark-border">
+              <span className="text-xs font-extrabold text-slate-700 dark:text-slate-200">Therapy requests for this visit ({visitPhysiotherapyOrders.length}):</span>
+              {visitPhysiotherapyOrders.length === 0 ? (
+                <div className="text-[11px] text-slate-400">No physiotherapy orders on record for this visit yet — new requests appear here after saving.</div>
+              ) : (
+                <div className="space-y-2">
+                  {visitPhysiotherapyOrders.map(order => (
+                    <div key={order.id} className="p-3 rounded-xl border border-light-border dark:border-dark-border bg-white dark:bg-dark-card text-xs flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <div className="font-bold text-slate-800 dark:text-slate-100">{order.serviceName} <span className="font-normal text-slate-500">({order.category || 'General'})</span></div>
+                        <div className="text-[10px] text-slate-500">
+                          {order.sessionsCompleted || 0}/{order.sessions} session(s) completed • Ordered {new Date(order.orderedAt).toLocaleString()}
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        {showMoney && <span className="font-bold text-emerald-700 dark:text-emerald-400">{settings.currency}{order.price.toLocaleString()}</span>}
+                        <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${order.status === 'Completed' ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300' : order.status === 'In Progress' ? 'bg-lime-100 text-lime-700 dark:bg-lime-950/60 dark:text-lime-300' : 'bg-amber-100 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300'}`}>{order.status}</span>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {activeConsultTab === 9 && (
+          <div className="p-5 rounded-2xl bg-white dark:bg-dark-card border border-light-border dark:border-dark-border shadow-sm space-y-4">
             <div className="flex items-center justify-between border-b border-light-border dark:border-dark-border pb-2">
-              <h3 className="text-xs font-extrabold uppercase tracking-wider text-slate-800 dark:text-slate-200 flex items-center space-x-2"><ClipboardList className="w-4 h-4 text-teal-600" /><span>7. Clinical Management Plan & Follow-up</span>
+              <h3 className="text-xs font-extrabold uppercase tracking-wider text-slate-800 dark:text-slate-200 flex items-center space-x-2"><ClipboardList className="w-4 h-4 text-teal-600" /><span>9. Clinical Management Plan &amp; Follow-up</span>
                 <span className="ml-2 text-[10px] font-bold px-2 py-0.5 rounded-full bg-teal-50 dark:bg-teal-950/40 text-teal-700 dark:text-teal-300 border border-teal-200">{managementEntries.length} plan(s)</span>
               </h3>
               <div className="flex items-center space-x-2">
@@ -1824,6 +2142,117 @@ export const ConsultationForm: React.FC<ConsultationFormProps> = ({
             <div className="px-5 py-3 bg-slate-50 dark:bg-dark-surface/60 rounded-b-2xl flex justify-end space-x-2 flex-shrink-0">
               <button onClick={()=> setShowRxDlg(false)} className="px-4 py-2 rounded-xl text-xs font-bold border">Cancel</button>
               <button onClick={confirmRx} className="px-5 py-2 rounded-xl text-xs font-bold bg-purple-600 hover:bg-purple-700 text-white shadow-sm">Confirm & Add to Prescription</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {showRadDlg && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+          <div className="absolute inset-0 bg-slate-900/60 backdrop-blur-sm" onClick={() => setShowRadDlg(false)} />
+          <div className="relative bg-white dark:bg-dark-card rounded-2xl shadow-2xl w-full max-w-xl border max-h-[90vh] flex flex-col animate-in zoom-in">
+            <div className="px-5 py-4 border-b flex items-center justify-between flex-shrink-0">
+              <h3 className="font-extrabold text-sm flex items-center space-x-2"><Radio className="w-4 h-4 text-sky-600" /><span>Add Radiology / Imaging Request</span></h3>
+              <button onClick={() => setShowRadDlg(false)} className="p-1.5 rounded-lg hover:bg-slate-100"><X className="w-4 h-4" /></button>
+            </div>
+            <div className="p-5 space-y-3 overflow-y-auto">
+              <div>
+                <label className={labelCls}>Imaging Investigation*</label>
+                <Typeahead
+                  options={radiologyServiceOptions}
+                  value={radDlgPick || null}
+                  onChange={(v) => {
+                    setRadDlgPick(v);
+                    const svc = radiologyServices.find(s => s.id === v);
+                    if (svc) setRadDlgModality(radiologyModalityFor(svc.name));
+                  }}
+                  placeholder="Type to search scans — X-ray, ultrasound, CT, MRI, echo"
+                  searchingFor="imaging investigations in the tariff"
+                  inputClassName="py-2.5"
+                />
+              </div>
+              <div>
+                <label className={labelCls}>Modality</label>
+                <select value={radDlgModality} onChange={e => setRadDlgModality(e.target.value as RadiologyOrder['modality'])} className={inputCls}>
+                  <option value="X-Ray">X-Ray</option>
+                  <option value="Ultrasound">Ultrasound</option>
+                  <option value="CT Scan">CT Scan</option>
+                  <option value="MRI">MRI</option>
+                  <option value="Echocardiogram">Echocardiogram</option>
+                </select>
+                <p className="text-[10px] text-slate-400 mt-1">Suggested from the scan name; change it if this tariff is filed differently.</p>
+              </div>
+              <div>
+                <label className={labelCls}>Clinical Indication / Notes</label>
+                <textarea rows={3} value={radDlgIndication} onChange={e => setRadDlgIndication(e.target.value)} placeholder="e.g. Suspected pneumonia, persistent cough..." className={inputCls} />
+              </div>
+            </div>
+            <div className="px-5 py-3 bg-slate-50 dark:bg-dark-surface/60 rounded-b-2xl flex justify-between items-center flex-shrink-0">
+              <span className="text-xs font-bold text-slate-600">
+                {showMoney && radDlgPick ? `Fee: ${settings.currency}${(radiologyServices.find(s => s.id === radDlgPick)?.price || 0).toLocaleString()}` : ''}
+              </span>
+              <div className="flex space-x-2">
+                <button onClick={() => setShowRadDlg(false)} className="px-4 py-2 rounded-xl text-xs font-bold border">Cancel</button>
+                <button onClick={confirmRadAdd} disabled={!radDlgPick} className="px-5 py-2 rounded-xl text-xs font-bold bg-sky-600 hover:bg-sky-700 text-white disabled:opacity-40">Add to Requests</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {showPhysioDlg && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+          <div className="absolute inset-0 bg-slate-900/60 backdrop-blur-sm" onClick={() => setShowPhysioDlg(false)} />
+          <div className="relative bg-white dark:bg-dark-card rounded-2xl shadow-2xl w-full max-w-xl border max-h-[90vh] flex flex-col animate-in zoom-in">
+            <div className="px-5 py-4 border-b flex items-center justify-between flex-shrink-0">
+              <h3 className="font-extrabold text-sm flex items-center space-x-2"><Activity className="w-4 h-4 text-lime-600" /><span>Add Physiotherapy Request</span></h3>
+              <button onClick={() => setShowPhysioDlg(false)} className="p-1.5 rounded-lg hover:bg-slate-100"><X className="w-4 h-4" /></button>
+            </div>
+            <div className="p-5 space-y-3 overflow-y-auto">
+              <div>
+                <label className={labelCls}>Therapy Service*</label>
+                <Typeahead
+                  options={physiotherapyServiceOptions}
+                  value={physioDlgPick || null}
+                  onChange={(v) => {
+                    setPhysioDlgPick(v);
+                    const svc = physiotherapyServices.find(s => s.id === v);
+                    if (svc) setPhysioDlgCategory(physiotherapyCategoryFor(svc.name));
+                  }}
+                  placeholder="Type to search physiotherapy services"
+                  searchingFor="physiotherapy services in the tariff"
+                  inputClassName="py-2.5"
+                />
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className={labelCls}>Number of Sessions*</label>
+                  <input type="number" min={1} max={60} value={physioDlgSessions} onChange={e => setPhysioDlgSessions(Number(e.target.value))} className={inputCls} />
+                </div>
+                <div>
+                  <label className={labelCls}>Category</label>
+                  <select value={physioDlgCategory} onChange={e => setPhysioDlgCategory(e.target.value as NonNullable<PhysiotherapyOrder['category']>)} className={inputCls}>
+                    <option value="Musculoskeletal">Musculoskeletal</option>
+                    <option value="Neurological">Neurological</option>
+                    <option value="Sports">Sports</option>
+                    <option value="Pediatric">Pediatric</option>
+                    <option value="General">General</option>
+                  </select>
+                </div>
+              </div>
+              <div>
+                <label className={labelCls}>Clinical Indication / Notes</label>
+                <textarea rows={3} value={physioDlgIndication} onChange={e => setPhysioDlgIndication(e.target.value)} placeholder="e.g. Post-stroke gait training, lower back pain..." className={inputCls} />
+              </div>
+            </div>
+            <div className="px-5 py-3 bg-slate-50 dark:bg-dark-surface/60 rounded-b-2xl flex justify-between items-center flex-shrink-0">
+              <span className="text-xs font-bold text-slate-600">
+                {showMoney && physioDlgPick ? `Package: ${settings.currency}${((physiotherapyServices.find(s => s.id === physioDlgPick)?.price || 0) * Math.max(1, Number(physioDlgSessions) || 1)).toLocaleString()}` : ''}
+              </span>
+              <div className="flex space-x-2">
+                <button onClick={() => setShowPhysioDlg(false)} className="px-4 py-2 rounded-xl text-xs font-bold border">Cancel</button>
+                <button onClick={confirmPhysioAdd} disabled={!physioDlgPick} className="px-5 py-2 rounded-xl text-xs font-bold bg-lime-600 hover:bg-lime-700 text-white disabled:opacity-40">Add to Requests</button>
+              </div>
             </div>
           </div>
         </div>

@@ -24,7 +24,7 @@
  * thing and check it against the real permission tree.
  */
 import type { CustomRole, User } from '../types';
-import { effectivePermissions, isEffectivelyGranted } from './permissions';
+import { effectivePermissions, hasPermission, isEffectivelyGranted } from './permissions';
 import {
   ADMIN_KEYS, BILLING_KEYS, LAB_VIEW_KEYS, MAIN_NAV, SUB_NAV, allSubNavItems,
   type MainNavId, type MainNavItem, type SubNavId, type SubNavItem,
@@ -62,6 +62,27 @@ export function canSeeRevenue(user: User, customRole?: CustomRole): boolean {
     return BILLING_KEYS.some(k => isEffectivelyGranted(customRole.permissions, k));
   }
   return REVENUE_ROLES.includes(user.role);
+}
+
+/**
+ * Whether this person may take money at the counter.
+ *
+ * This is the permission the Cashier screen is admitted by
+ * (`BILLING.RECEIVE_PAYMENT`), and it is the same question `db.recordPayment`
+ * asks. It deliberately is NOT the base role check it used to be: a custom
+ * "Biller" or "Cashier" role is built by ticking this permission, so judging
+ * the button by the underlying base role left the one control the role exists
+ * for greyed out. A physician is still refused, because the base permission
+ * set has no `BILLING.RECEIVE_PAYMENT`; an administrator who grants it to a
+ * custom role has decided that role handles money.
+ */
+export function canReceivePayment(user: User, customRole?: CustomRole): boolean {
+  return hasPermission(user, 'BILLING.RECEIVE_PAYMENT', customRole);
+}
+
+/** Whether this person may put new items on a bill at the counter. */
+export function canAddBill(user: User, customRole?: CustomRole): boolean {
+  return hasPermission(user, 'BILLING.ADD_BILL', customRole);
 }
 
 // ---------------------------------------------------------------------------
@@ -155,6 +176,8 @@ export interface Access {
   user: User | null;
   customRole: CustomRole | undefined;
   canSeeRevenue: () => boolean;
+  canReceivePayment: () => boolean;
+  canAddBill: () => boolean;
   canOpenMainNav: (nav: MainNavId) => boolean;
   canOpenSubNav: (nav: MainNavId, sub: SubNavId) => boolean;
   permittedMainNavs: () => MainNavItem[];
@@ -190,6 +213,8 @@ export function denyAllAccess(): Access {
     user: null,
     customRole: undefined,
     canSeeRevenue: nothing,
+    canReceivePayment: nothing,
+    canAddBill: nothing,
     canOpenMainNav: nothing,
     canOpenSubNav: nothing,
     permittedMainNavs: () => [],
@@ -212,6 +237,8 @@ export function accessFor(
     user,
     customRole,
     canSeeRevenue: () => canSeeRevenue(user, customRole),
+    canReceivePayment: () => canReceivePayment(user, customRole),
+    canAddBill: () => canAddBill(user, customRole),
     canOpenMainNav: (nav: MainNavId) => canOpenMainNav(user, nav, customRole),
     canOpenSubNav: (nav: MainNavId, sub: SubNavId) => canOpenSubNav(user, nav, sub, customRole),
     permittedMainNavs: () => permittedMainNavs(user, customRole),

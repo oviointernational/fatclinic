@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { db } from '../../services/db';
 import { useCurrentUser } from '../../context/AuthContext';
+import { useAccess } from '../../hooks/useAccess';
 import { useSyncDb } from '../../hooks/useSyncDb';
 import { pdfService } from '../../services/pdfService';
 import { Invoice, PaymentRecord, Patient } from '../../types';
@@ -39,8 +40,12 @@ const BILL_TABS: Array<{ id: BillTab; label: string; icon: React.ReactNode }> = 
 
 export const FrontDeskCashier: React.FC<FrontDeskCashierProps> = ({ onOpenProfile }) => {
   const currentUser = useCurrentUser();
+  const access = useAccess();
   const syncTick = useSyncDb();
-  const isController = (['FRONT_DESK', 'BILLING_OFFICER', 'ADMINISTRATOR'] as const).includes(currentUser.role as any);
+  // Permission, not base role: a custom "Biller" / "Cashier" role is admitted by
+  // BILLING.RECEIVE_PAYMENT, and this is the same check db.recordPayment makes.
+  const isController = access.canReceivePayment();
+  const canAddBill = access.canAddBill();
 
   const [query, setQuery] = useState('');
   const [selectedPatient, setSelectedPatient] = useState<Patient | null>(null);
@@ -48,8 +53,9 @@ export const FrontDeskCashier: React.FC<FrontDeskCashierProps> = ({ onOpenProfil
 
   const [paymentSuccess, setPaymentSuccess] = useState<PaymentRecord | null>(null);
 
-  // Part-payment dialog (amount + means/mode of payment)
+  // Payment dialog: full or partial amount + means/mode of payment
   const [showPartPay, setShowPartPay] = useState(false);
+  const [partType, setPartType] = useState<'full' | 'partial'>('full');
   const [partAmount, setPartAmount] = useState<number>(0);
   const [partMethod, setPartMethod] = useState<PaymentRecord['paymentMethod']>('POS');
   const [partBank, setPartBank] = useState('');
@@ -114,6 +120,21 @@ export const FrontDeskCashier: React.FC<FrontDeskCashierProps> = ({ onOpenProfil
     setQuery(`${p.firstName} ${p.lastName} (${p.id})`);
   };
 
+  // Opens the payment dialog with Full Payment selected. The dropdown inside
+  // switches to Partial Payment, which is the only difference between the two
+  // flows: a full payment is read-only and settles the viewed bills, a partial
+  // one takes any amount up to the outstanding balance.
+  const openPayDialog = () => {
+    if (!isController) {
+      alert('Payments require the "Receive / part payment" permission. Ask an Administrator to grant it under Roles & Permissions.');
+      return;
+    }
+    if (filteredTotalBalance <= 0) return;
+    setPartType('full');
+    setPartAmount(filteredTotalBalance);
+    setShowPartPay(true);
+  };
+
   // Per-visit vs end-to-end filtering
   const filteredInvoices = useMemo(() => {
     if (!selectedPatient) return [];
@@ -142,8 +163,8 @@ export const FrontDeskCashier: React.FC<FrontDeskCashierProps> = ({ onOpenProfil
   const handleConfirmPartPayment = (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedPatient || filteredInvoices.length === 0) return;
-    if (!isController) { alert('Switch to Front Desk / Billing Officer role to collect payments.'); return; }
-    const amount = Number(partAmount);
+    if (!isController) { alert('Payments require the "Receive / part payment" permission.'); return; }
+    const amount = partType === 'full' ? filteredTotalBalance : Number(partAmount);
     if (!(amount > 0)) { alert('Enter an amount greater than zero.'); return; }
     if (amount > filteredTotalBalance) { alert(`Amount exceeds outstanding balance (${settings.currency}${filteredTotalBalance.toLocaleString()}).`); return; }
     try {
@@ -277,8 +298,8 @@ export const FrontDeskCashier: React.FC<FrontDeskCashierProps> = ({ onOpenProfil
                     <User className="w-3.5 h-3.5" /><span>Push to Nurse</span>
                   </button>
                 )}
-                <button onClick={() => { setStaged([]); setShowAddBill(true); }} className="px-3 py-1.5 rounded-xl text-xs font-bold bg-amber-500 hover:bg-amber-600 text-white flex items-center space-x-1"><Plus className="w-3.5 h-3.5" /><span>Add Bill</span></button>
-                <button onClick={() => { setPartAmount(filteredTotalBalance); setShowPartPay(true); }} disabled={filteredTotalBalance <= 0 || !isController} className="px-3 py-1.5 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white disabled:opacity-40 flex items-center space-x-1" title={isController ? 'Record part or full payment with means of payment' : 'Requires Front Desk role'}><Wallet className="w-3.5 h-3.5" /><span>Part Payment</span></button>
+                <button onClick={() => { setStaged([]); setShowAddBill(true); }} disabled={!canAddBill} className="px-3 py-1.5 rounded-xl text-xs font-bold bg-amber-500 hover:bg-amber-600 text-white disabled:opacity-40 flex items-center space-x-1" title={canAddBill ? 'Add billable items to this visit' : 'Requires the Add bill items permission'}><Plus className="w-3.5 h-3.5" /><span>Add Bill</span></button>
+                <button onClick={openPayDialog} disabled={filteredTotalBalance <= 0 || !isController} className="px-3 py-1.5 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white disabled:opacity-40 flex items-center space-x-1" title={isController ? 'Record a full or partial payment with means of payment' : 'Requires the Receive / part payment permission'}><Wallet className="w-3.5 h-3.5" /><span>Pay</span></button>
               </div>
             </div>
 
@@ -355,15 +376,15 @@ export const FrontDeskCashier: React.FC<FrontDeskCashierProps> = ({ onOpenProfil
             <div className="p-5 rounded-2xl bg-white dark:bg-dark-card border shadow-sm flex-shrink-0">
               <div className="flex items-center justify-between border-b pb-3 mb-3">
                 <h3 className="text-sm font-extrabold">Billing Summary</h3>
-                <button onClick={() => { setPartAmount(filteredTotalBalance); setShowPartPay(true); }} disabled={filteredTotalBalance <= 0 || !isController} className="px-3 py-1.5 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white disabled:opacity-40 flex items-center space-x-1"><Wallet className="w-3.5 h-3.5" /><span>Part Payment</span></button>
+                <button onClick={openPayDialog} disabled={filteredTotalBalance <= 0 || !isController} className="px-3 py-1.5 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white disabled:opacity-40 flex items-center space-x-1"><Wallet className="w-3.5 h-3.5" /><span>Pay</span></button>
               </div>
               <div className="grid grid-cols-3 gap-2 text-center text-xs">
                 <div className="p-2.5 rounded-xl bg-slate-50 border"><div className="text-[10px] font-bold text-slate-400 uppercase">Billed</div><div className="font-extrabold">{settings.currency}{filteredTotalBilled.toLocaleString()}</div></div>
                 <div className="p-2.5 rounded-xl bg-emerald-50 border border-emerald-200"><div className="text-[10px] font-bold text-slate-400 uppercase">Paid</div><div className="font-extrabold text-emerald-600">{settings.currency}{filteredTotalPaid.toLocaleString()}</div></div>
                 <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200"><div className="text-[10px] font-bold text-slate-400 uppercase">Balance</div><div className="font-extrabold text-rose-600">{settings.currency}{filteredTotalBalance.toLocaleString()}</div></div>
               </div>
-              <p className="text-[11px] text-slate-500 mt-3">Use <strong>Part Payment</strong> to record any amount (full or partial) with its means of payment — POS, Transfer, Cash, Card or Insurance. Payments apply oldest-first across the viewed bills and each issues an official receipt.</p>
-              {!isController && <p className="text-[11px] font-bold text-amber-600 mt-2">Read-only: requires Front Desk / Billing Officer role to collect payments.</p>}
+              <p className="text-[11px] text-slate-500 mt-3">Use <strong>Pay</strong> to record a <strong>Full Payment</strong> or a <strong>Partial Payment</strong> with its means of payment — POS, Transfer, Cash, Card or Insurance. Payments apply oldest-first across the viewed bills and each issues an official receipt.</p>
+              {!isController && <p className="text-[11px] font-bold text-amber-600 mt-2">Read-only: requires the "Receive / part payment" permission to collect payments.</p>}
             </div>
             <div className="p-4 rounded-2xl bg-white dark:bg-dark-card border shadow-sm flex flex-col max-h-[300px] flex-shrink-0">
               <div className="font-bold text-xs mb-1">Receipts ({selectedInvoice?.payments.length || 0})</div>
@@ -423,15 +444,44 @@ export const FrontDeskCashier: React.FC<FrontDeskCashierProps> = ({ onOpenProfil
           <form onSubmit={handleConfirmPartPayment} className="relative bg-white dark:bg-dark-card rounded-2xl shadow-2xl w-full max-w-md border p-5 space-y-3 text-xs">
             <div className="flex items-center justify-between border-b pb-3">
               <div>
-                <h3 className="font-extrabold text-sm">Part Payment — {selectedPatient.firstName} {selectedPatient.lastName}</h3>
+                <h3 className="font-extrabold text-sm">Pay — {selectedPatient.firstName} {selectedPatient.lastName}</h3>
                 <p className="text-[11px] text-slate-500 mt-0.5">Outstanding ({billingView === 'per-visit' ? 'latest visit' : 'all visits'}): <strong>{settings.currency}{filteredTotalBalance.toLocaleString()}</strong></p>
               </div>
               <button type="button" onClick={() => setShowPartPay(false)} className="p-1.5 rounded-lg hover:bg-slate-100"><X className="w-4 h-4" /></button>
             </div>
             <div>
+              <label className="block font-bold mb-1">Payment type:</label>
+              <select
+                value={partType}
+                onChange={e => {
+                  const next = e.target.value as 'full' | 'partial';
+                  setPartType(next);
+                  setPartAmount(next === 'full' ? filteredTotalBalance : 0);
+                }}
+                className="w-full px-3 py-2 rounded-xl bg-slate-50 border font-bold"
+              >
+                <option value="full">Full Payment — settle the entire balance</option>
+                <option value="partial">Partial Payment — pay an amount now</option>
+              </select>
+            </div>
+            <div>
               <label className="block font-bold mb-1">Amount to pay ({settings.currency}):</label>
-              <input type="number" required min={1} max={filteredTotalBalance} value={partAmount} onChange={e => setPartAmount(Number(e.target.value))} className="w-full px-3 py-2 rounded-xl bg-slate-50 border font-mono font-extrabold text-base" placeholder="e.g. 5000" />
-              <p className="text-[10px] text-slate-400 mt-1">Pay in full or in part — any amount up to the outstanding balance.</p>
+              <input
+                type="number"
+                required
+                min={1}
+                max={filteredTotalBalance}
+                value={partType === 'full' ? filteredTotalBalance : partAmount}
+                readOnly={partType === 'full'}
+                onChange={e => setPartAmount(Number(e.target.value))}
+                className={`w-full px-3 py-2 rounded-xl bg-slate-50 border font-mono font-extrabold text-base ${partType === 'full' ? 'opacity-80 cursor-not-allowed' : ''}`}
+                placeholder="e.g. 5000"
+              />
+              <p className="text-[10px] text-slate-400 mt-1">
+                {partType === 'full'
+                  ? 'The full outstanding balance will be collected.'
+                  : 'Pay any amount up to the outstanding balance.'}
+              </p>
             </div>
             <div>
               <label className="block font-bold mb-1">Means / mode of payment:</label>
