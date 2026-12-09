@@ -100,6 +100,17 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ initialTab = 'us
   const [editPriceVal, setEditPriceVal] = useState<number>(0);
   const [editType, setEditType] = useState<'service' | 'lab' | 'drug' | 'consumable'>('service');
 
+  // Visit types are service prices with `isVisitType`. They are edited here so
+  // the Front Desk's New Visit list and the amount it bills cannot drift apart.
+  const [isVisitTypeModalOpen, setIsVisitTypeModalOpen] = useState(false);
+  const [editingVisitType, setEditingVisitType] = useState<ServicePriceItem | null>(null);
+  const [visitTypeForm, setVisitTypeForm] = useState<{ name: string; price: number; active: boolean }>({
+    name: '',
+    price: 0,
+    active: true,
+  });
+  const [visitTypeError, setVisitTypeError] = useState<string | null>(null);
+
   // Modal States: User
   const [isAddUserOpen, setIsAddUserOpen] = useState(false);
   const [editingUser, setEditingUser] = useState<User | null>(null);
@@ -596,6 +607,66 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ initialTab = 'us
     showNotification('Price updated successfully!');
   };
 
+  const openAddVisitType = () => {
+    setEditingVisitType(null);
+    setVisitTypeForm({ name: '', price: 0, active: true });
+    setVisitTypeError(null);
+    setIsVisitTypeModalOpen(true);
+  };
+
+  const openEditVisitType = (item: ServicePriceItem) => {
+    setEditingVisitType(item);
+    setVisitTypeForm({ name: item.name, price: item.price, active: item.active });
+    setVisitTypeError(null);
+    setIsVisitTypeModalOpen(true);
+  };
+
+  const handleSaveVisitType = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!currentUser) return;
+    const name = visitTypeForm.name.trim();
+    const price = Number(visitTypeForm.price);
+    if (!name) {
+      setVisitTypeError('Enter the visit type name the front desk should see.');
+      return;
+    }
+    if (!Number.isFinite(price) || price < 0) {
+      setVisitTypeError('Enter a valid price of zero or more.');
+      return;
+    }
+
+    if (editingVisitType) {
+      db.updateServiceItem(editingVisitType.id, {
+        name,
+        price,
+        active: visitTypeForm.active,
+        isVisitType: true,
+      }, currentUser);
+      showNotification(`Visit type "${name}" updated.`);
+    } else {
+      db.addServicePrice({
+        name,
+        category: 'Consultation',
+        price,
+        active: visitTypeForm.active,
+        effectiveDate: new Date().toISOString().split('T')[0],
+        isVisitType: true,
+      }, currentUser);
+      showNotification(`Visit type "${name}" added at ${settingsForm.currency}${price.toLocaleString()}.`);
+    }
+
+    setIsVisitTypeModalOpen(false);
+    setEditingVisitType(null);
+    setVisitTypeError(null);
+  };
+
+  const handleDeleteVisitType = (item: ServicePriceItem) => {
+    if (!currentUser) return;
+    if (!window.confirm(`Delete visit type "${item.name}"? Existing visits keep the name and price they were billed at.`)) return;
+    db.deleteServicePrice(item.id, currentUser);
+    showNotification(`Visit type "${item.name}" deleted.`);
+  };
+
   // Filtered lists
   const filteredUsers = allUsers.filter(u => {
     const matchesSearch = u.name.toLowerCase().includes(userSearch.toLowerCase()) ||
@@ -625,9 +696,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ initialTab = 'us
       m.category.toLowerCase().includes(pharmacySearch.toLowerCase());
   });
 
-  const radiologyServices = services.filter(s => s.id.startsWith('SVC-RAD') || s.name.toLowerCase().includes('x-ray') || s.name.toLowerCase().includes('ultrasound') || s.name.toLowerCase().includes('ct scan') || s.name.toLowerCase().includes('mri'));
-  const physioServices = services.filter(s => s.id.startsWith('SVC-PT') || s.name.toLowerCase().includes('physio') || s.name.toLowerCase().includes('rehabilitation'));
-  const generalServices = services.filter(s => !s.id.startsWith('SVC-RAD') && !s.id.startsWith('SVC-PT'));
+  const visitTypeServices = services.filter(s => s.isVisitType);
+  const radiologyServices = services.filter(s => !s.isVisitType && (s.id.startsWith('SVC-RAD') || s.name.toLowerCase().includes('x-ray') || s.name.toLowerCase().includes('ultrasound') || s.name.toLowerCase().includes('ct scan') || s.name.toLowerCase().includes('mri')));
+  const physioServices = services.filter(s => !s.isVisitType && (s.id.startsWith('SVC-PT') || s.name.toLowerCase().includes('physio') || s.name.toLowerCase().includes('rehabilitation')));
+  const generalServices = services.filter(s => !s.isVisitType && !s.id.startsWith('SVC-RAD') && !s.id.startsWith('SVC-PT'));
 
   return (
     <div className="h-full flex flex-col select-text overflow-y-auto px-4 md:px-6 pb-4 md:pb-6 space-y-5 bg-light-bg dark:bg-dark-bg">
@@ -1335,10 +1407,65 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ initialTab = 'us
             </div>
           )}
 
+          {/* Front Desk Visit Types */}
+          <div className="p-5 rounded-2xl bg-white dark:bg-dark-card border border-light-border dark:border-dark-border shadow-sm space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-light-border dark:border-dark-border pb-2">
+              <h3 className="text-xs font-extrabold uppercase tracking-wider text-slate-800 dark:text-white">
+                1. Front Desk Visit Types &amp; Prices ({visitTypeServices.length})
+              </h3>
+              <button
+                onClick={openAddVisitType}
+                className="flex items-center space-x-1.5 px-3 py-1.5 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>Add Visit Type</span>
+              </button>
+            </div>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400">
+              These are the priced choices on <strong>Patient Register → New Visit</strong>. Editing a price here changes what the front desk charges and allocates to billing on the next visit. Deactivate instead of deleting to keep it out of the list while preserving history.
+            </p>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              {visitTypeServices.length === 0 && (
+                <div className="md:col-span-2 p-4 rounded-xl border border-dashed border-slate-300 dark:border-dark-border text-xs text-slate-400 text-center">
+                  No visit types yet. Add one and it appears immediately on the Front Desk New Visit screen.
+                </div>
+              )}
+              {visitTypeServices.map(s => (
+                <div key={s.id} className="p-3 rounded-xl bg-slate-50 dark:bg-dark-surface/50 border border-light-border dark:border-dark-border flex items-center justify-between gap-2 text-xs">
+                  <div className="min-w-0">
+                    <div className="font-bold text-slate-800 dark:text-slate-100 truncate">{s.name}</div>
+                    <span className="text-[10px] text-slate-400">
+                      {s.id} • {s.active ? 'Active' : 'Inactive'} • Bills to visit invoice
+                    </span>
+                  </div>
+                  <div className="flex items-center space-x-1.5 flex-shrink-0">
+                    <span className={`font-extrabold ${s.active ? 'text-emerald-700 dark:text-emerald-400' : 'text-slate-400 line-through'}`}>
+                      {settingsForm.currency}{s.price.toLocaleString()}
+                    </span>
+                    <button
+                      onClick={() => openEditVisitType(s)}
+                      className="p-1 rounded hover:bg-slate-200 text-slate-400 hover:text-slate-600"
+                      title="Edit visit type"
+                    >
+                      <Edit2 className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      onClick={() => handleDeleteVisitType(s)}
+                      className="p-1 rounded hover:bg-rose-100 text-slate-400 hover:text-rose-600"
+                      title="Delete visit type"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+
           {/* Clinical & General Consultations */}
           <div className="p-5 rounded-2xl bg-white dark:bg-dark-card border border-light-border dark:border-dark-border shadow-sm space-y-3">
             <h3 className="text-xs font-extrabold uppercase tracking-wider text-slate-800 dark:text-white border-b border-light-border dark:border-dark-border pb-2">
-              1. Clinical Consultations & General Procedures ({generalServices.length})
+              2. Clinical Consultations &amp; General Procedures ({generalServices.length})
             </h3>
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
               {generalServices.map(s => (
@@ -1366,7 +1493,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ initialTab = 'us
           {/* Laboratory Tests */}
           <div className="p-5 rounded-2xl bg-white dark:bg-dark-card border border-light-border dark:border-dark-border shadow-sm space-y-3">
             <h3 className="text-xs font-extrabold uppercase tracking-wider text-slate-800 dark:text-white border-b border-light-border dark:border-dark-border pb-2">
-              2. Laboratory Diagnostic Investigations ({labDefs.length})
+              3. Laboratory Diagnostic Investigations ({labDefs.length})
             </h3>
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
               {labDefs.map(l => (
@@ -1394,7 +1521,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ initialTab = 'us
           {/* Pharmacy Formulary */}
           <div className="p-5 rounded-2xl bg-white dark:bg-dark-card border border-light-border dark:border-dark-border shadow-sm space-y-3">
             <h3 className="text-xs font-extrabold uppercase tracking-wider text-slate-800 dark:text-white border-b border-light-border dark:border-dark-border pb-2">
-              3. Pharmacy Medications Formulary ({medications.length})
+              4. Pharmacy Medications Formulary ({medications.length})
             </h3>
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
               {medications.map(m => (
@@ -2502,6 +2629,71 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ initialTab = 'us
                 className="px-4 py-2 rounded-xl bg-purple-600 hover:bg-purple-700 disabled:opacity-60 text-white font-bold shadow-sm"
               >
                 {isResetting ? 'Changing…' : 'Set Password'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Visit Type Modal — the priced Front Desk booking catalogue */}
+      {isVisitTypeModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+          <div className="absolute inset-0 bg-slate-900/60" onClick={() => setIsVisitTypeModalOpen(false)} />
+          <form onSubmit={handleSaveVisitType} className="relative bg-white dark:bg-dark-card rounded-2xl shadow-2xl w-full max-w-md border p-5 space-y-3 text-xs">
+            <div className="flex items-center justify-between border-b border-light-border dark:border-dark-border pb-3">
+              <div>
+                <h3 className="font-extrabold text-sm">{editingVisitType ? 'Edit Visit Type' : 'Add Visit Type'}</h3>
+                <p className="text-[11px] text-slate-500 mt-0.5">Shown on Patient Register → New Visit. Its price is billed automatically.</p>
+              </div>
+              <button type="button" onClick={() => setIsVisitTypeModalOpen(false)} className="p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-dark-surface">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div>
+              <label className="block font-bold mb-1">Visit type name:</label>
+              <input
+                autoFocus
+                value={visitTypeForm.name}
+                onChange={e => { setVisitTypeForm({ ...visitTypeForm, name: e.target.value }); setVisitTypeError(null); }}
+                placeholder="e.g. Antenatal follow-up clinic"
+                className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-dark-surface border border-light-border dark:border-dark-border font-bold focus:outline-none focus:ring-2 focus:ring-emerald-500"
+              />
+            </div>
+
+            <div>
+              <label className="block font-bold mb-1">Price ({settingsForm.currency}):</label>
+              <input
+                type="number"
+                min={0}
+                step="0.01"
+                value={visitTypeForm.price}
+                onChange={e => { setVisitTypeForm({ ...visitTypeForm, price: Number(e.target.value) }); setVisitTypeError(null); }}
+                className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-dark-surface border border-light-border dark:border-dark-border font-mono font-extrabold text-base focus:outline-none focus:ring-2 focus:ring-emerald-500"
+              />
+              <p className="text-[10px] text-slate-400 mt-1">Selecting this visit type allocates exactly this amount to the new visit invoice.</p>
+            </div>
+
+            <label className="px-3 py-2.5 rounded-xl border border-light-border dark:border-dark-border bg-slate-50 dark:bg-dark-surface/40 flex items-center space-x-2 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={visitTypeForm.active}
+                onChange={e => setVisitTypeForm({ ...visitTypeForm, active: e.target.checked })}
+                className="rounded text-emerald-600 focus:ring-emerald-500"
+              />
+              <span className="font-bold text-[11px]">Active — list this visit type at the front desk</span>
+            </label>
+
+            {visitTypeError && (
+              <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-[11px] font-bold text-rose-700">
+                {visitTypeError}
+              </div>
+            )}
+
+            <div className="flex justify-end space-x-2 pt-2">
+              <button type="button" onClick={() => setIsVisitTypeModalOpen(false)} className="px-4 py-2 rounded-xl border font-bold">Cancel</button>
+              <button type="submit" className="px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold shadow-sm">
+                {editingVisitType ? 'Save Visit Type' : 'Add Visit Type'}
               </button>
             </div>
           </form>

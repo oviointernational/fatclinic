@@ -8,12 +8,20 @@ interface PatientRegistrationProps {
   isOpen: boolean;
   onClose: () => void;
   onSuccess: (patient: Patient) => void;
+  /**
+   * Registration from the directory starts the usual initial triage visit.
+   * Front Desk -> New Visit passes false because the caller is about to start a
+   * specific, priced visit itself; creating both would give one arrival two
+   * encounter tabs.
+   */
+  createInitialVisit?: boolean;
 }
 
 export const PatientRegistration: React.FC<PatientRegistrationProps> = ({
   isOpen,
   onClose,
-  onSuccess
+  onSuccess,
+  createInitialVisit = true
 }) => {
   const currentUser = useCurrentUser();
 
@@ -74,7 +82,7 @@ export const PatientRegistration: React.FC<PatientRegistrationProps> = ({
       genotype,
       allergies,
       alerts
-    }, currentUser);
+    }, currentUser, { createInitialVisit });
 
     onSuccess(newPatient);
     onClose();

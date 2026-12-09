@@ -246,6 +246,10 @@ CREATE TABLE IF NOT EXISTS visits (
   visit_date             DATE NOT NULL,
   visit_time             TEXT NOT NULL DEFAULT '00:00',
   visit_type             TEXT NOT NULL CHECK (visit_type IN ('New Visit','Follow-up','Emergency','Routine')),
+  -- The exact priced catalogue label chosen at Front Desk, e.g.
+  -- 'New patient registration - Medical'. `visit_type` remains the clinical
+  -- classification every workflow understands.
+  visit_type_name        TEXT,
   status                 TEXT NOT NULL CHECK (status IN (
                            'Awaiting Vitals','With Nurse','Awaiting Physician','With Doctor',
                            'In Consultation','Awaiting Lab','Awaiting Pharmacy','Awaiting Payment',
@@ -264,6 +268,11 @@ CREATE TABLE IF NOT EXISTS visits (
   CONSTRAINT admitted_requires_ward
     CHECK (status <> 'Admitted' OR ward IS NOT NULL)
 );
+
+-- Existing installs: CREATE TABLE IF NOT EXISTS will not add a new column, so
+-- the visit-type label is added explicitly. It is nullable, which keeps every
+-- historical visit valid.
+ALTER TABLE public.visits ADD COLUMN IF NOT EXISTS visit_type_name TEXT;
 
 -- ----------------------------------------------------------------------------
 -- Vitals. Unit suffixes are deliberate: a naked `spo2` invites a mix-up between
@@ -536,9 +545,15 @@ CREATE TABLE IF NOT EXISTS service_prices (
   price          NUMERIC(12,2) NOT NULL CHECK (price >= 0),
   active         BOOLEAN NOT NULL DEFAULT TRUE,
   effective_date DATE NOT NULL DEFAULT CURRENT_DATE,
+  -- Visit types are service prices, so they inherit one catalogue, one sync
+  -- path and one Admin editor. The flag is what makes a row appear on Front
+  -- Desk's Patient Register -> New Visit screen.
+  is_visit_type  BOOLEAN NOT NULL DEFAULT FALSE,
   created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
   updated_at     TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+
+ALTER TABLE public.service_prices ADD COLUMN IF NOT EXISTS is_visit_type BOOLEAN NOT NULL DEFAULT FALSE;
 
 -- One invoice per visit is expected of the application, not enforced by a
 -- constraint: a unique index on visit_id would make an unsynced browser that
@@ -2031,6 +2046,27 @@ INSERT INTO service_prices (id, name, category, price, active) VALUES
   ('SVC-008','Registration (First Visit)','Consultation',5000,TRUE),
   ('SVC-009','Antenatal Visit','Consultation',8000,TRUE),
   ('SVC-010','Follow-up Visit','Consultation',5000,TRUE)
+ON CONFLICT (id) DO NOTHING;
+
+-- Front Desk visit-type catalogue. Every entry carries a price; selecting it on
+-- Patient Register -> New Visit starts the encounter and raises that amount on
+-- the visit invoice. Admin can add, rename, reprice and deactivate these from
+-- the Master Pricing Matrix.
+INSERT INTO service_prices (id, name, category, price, active, is_visit_type) VALUES
+  ('VT-001','Emergency service','Consultation',20000,TRUE,TRUE),
+  ('VT-002','New patient registration - Medical','Consultation',5000,TRUE,TRUE),
+  ('VT-003','New patient registration - Surgical','Consultation',10000,TRUE,TRUE),
+  ('VT-004','Follow-up consultation - Medical','Consultation',3000,TRUE,TRUE),
+  ('VT-005','Follow-up consultation - Surgical','Consultation',5000,TRUE,TRUE),
+  ('VT-006','New registration - Antenatal','Consultation',10000,TRUE,TRUE),
+  ('VT-007','Follow-up consultation - Antenatal','Consultation',2000,TRUE,TRUE),
+  ('VT-008','Antenatal booking / registration','Consultation',10000,TRUE,TRUE),
+  ('VT-009','Antenatal follow-up clinic','Consultation',2000,TRUE,TRUE),
+  ('VT-010','General medical care consultation','Consultation',5000,TRUE,TRUE),
+  ('VT-011','Surgical care consultation','Consultation',10000,TRUE,TRUE),
+  ('VT-012','Postnatal consultation','Consultation',3000,TRUE,TRUE),
+  ('VT-013','Child immunization / vaccination visit','Consultation',1500,TRUE,TRUE),
+  ('VT-014','Routine medical check-up','Consultation',5000,TRUE,TRUE)
 ON CONFLICT (id) DO NOTHING;
 
 -- -----------------------------------------------------------------------------

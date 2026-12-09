@@ -258,7 +258,7 @@ export const PatientProfileDialog: React.FC<PatientProfileDialogProps> = ({
                           <span className={`text-[10px] px-1.5 py-0.5 rounded ${
                             isSelected ? 'bg-emerald-700 text-emerald-100' : 'bg-slate-200 dark:bg-dark-card text-slate-600 dark:text-slate-300'
                           }`}>
-                            {v.visitType}
+                            {v.visitTypeName || v.visitType}
                           </span>
                         </button>
                       );

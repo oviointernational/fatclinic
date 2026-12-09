@@ -476,6 +476,7 @@ export const TABLES: TableMap[] = [
       visitDate: date(r.visit_date),
       visitTime: text(r.visit_time),
       visitType: text(r.visit_type) as Visit['visitType'],
+      visitTypeName: optText(r.visit_type_name),
       status: text(r.status) as Visit['status'],
       attendingPhysicianId: optText(r.attending_physician_id),
       attendingNurseId: optText(r.attending_nurse_id),
@@ -492,6 +493,7 @@ export const TABLES: TableMap[] = [
       visit_date: m.visitDate,
       visit_time: m.visitTime || '00:00',
       visit_type: m.visitType,
+      visit_type_name: m.visitTypeName || null,
       status: m.status,
       attending_physician_id: orNull(m.attendingPhysicianId),
       attending_nurse_id: orNull(m.attendingNurseId),
@@ -946,6 +948,7 @@ export const TABLES: TableMap[] = [
       price: num(r.price),
       active: Boolean(r.active),
       effectiveDate: date(r.effective_date),
+      isVisitType: Boolean(r.is_visit_type),
     }),
     modelToRow: (m: ServicePriceItem) => ({
       id: m.id,
@@ -954,6 +957,7 @@ export const TABLES: TableMap[] = [
       price: m.price,
       active: m.active !== false,
       effective_date: m.effectiveDate || undefined,
+      is_visit_type: m.isVisitType === true,
     }),
   },
 

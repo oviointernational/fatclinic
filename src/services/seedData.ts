@@ -434,6 +434,24 @@ export const initialServicePrices: ServicePriceItem[] = [
   { id: 'SVC-008', name: 'Hospital Registration & Smart Card', category: 'Other', price: 2000, active: true, effectiveDate: '2026-01-01' },
   { id: 'SVC-009', name: 'Antenatal Care Visit & Monitoring', category: 'Consultation', price: 7500, active: true, effectiveDate: '2026-01-01' },
   { id: 'SVC-010', name: 'Follow-up Consultation Visit', category: 'Consultation', price: 5000, active: true, effectiveDate: '2026-01-01' },
+  // Front Desk visit types. These are normal service prices that carry
+  // `isVisitType`, so Administration's price matrix is the single place they are
+  // added, renamed or repriced. Selecting one on Patient Register -> New Visit
+  // starts the encounter and raises the same amount on its billing invoice.
+  { id: 'VT-001', name: 'Emergency service', category: 'Consultation', price: 20000, active: true, effectiveDate: '2026-01-01', isVisitType: true },
+  { id: 'VT-002', name: 'New patient registration - Medical', category: 'Consultation', price: 5000, active: true, effectiveDate: '2026-01-01', isVisitType: true },
+  { id: 'VT-003', name: 'New patient registration - Surgical', category: 'Consultation', price: 10000, active: true, effectiveDate: '2026-01-01', isVisitType: true },
+  { id: 'VT-004', name: 'Follow-up consultation - Medical', category: 'Consultation', price: 3000, active: true, effectiveDate: '2026-01-01', isVisitType: true },
+  { id: 'VT-005', name: 'Follow-up consultation - Surgical', category: 'Consultation', price: 5000, active: true, effectiveDate: '2026-01-01', isVisitType: true },
+  { id: 'VT-006', name: 'New registration - Antenatal', category: 'Consultation', price: 10000, active: true, effectiveDate: '2026-01-01', isVisitType: true },
+  { id: 'VT-007', name: 'Follow-up consultation - Antenatal', category: 'Consultation', price: 2000, active: true, effectiveDate: '2026-01-01', isVisitType: true },
+  { id: 'VT-008', name: 'Antenatal booking / registration', category: 'Consultation', price: 10000, active: true, effectiveDate: '2026-01-01', isVisitType: true },
+  { id: 'VT-009', name: 'Antenatal follow-up clinic', category: 'Consultation', price: 2000, active: true, effectiveDate: '2026-01-01', isVisitType: true },
+  { id: 'VT-010', name: 'General medical care consultation', category: 'Consultation', price: 5000, active: true, effectiveDate: '2026-01-01', isVisitType: true },
+  { id: 'VT-011', name: 'Surgical care consultation', category: 'Consultation', price: 10000, active: true, effectiveDate: '2026-01-01', isVisitType: true },
+  { id: 'VT-012', name: 'Postnatal consultation', category: 'Consultation', price: 3000, active: true, effectiveDate: '2026-01-01', isVisitType: true },
+  { id: 'VT-013', name: 'Child immunization / vaccination visit', category: 'Consultation', price: 1500, active: true, effectiveDate: '2026-01-01', isVisitType: true },
+  { id: 'VT-014', name: 'Routine medical check-up', category: 'Consultation', price: 5000, active: true, effectiveDate: '2026-01-01', isVisitType: true },
   { id: 'SVC-RAD-01', name: 'Digital Chest X-Ray (PA View)', category: 'Procedure', price: 12500, active: true, effectiveDate: '2026-01-01' },
   { id: 'SVC-RAD-02', name: 'Abdominal & Pelvic Ultrasound Scan', category: 'Procedure', price: 15000, active: true, effectiveDate: '2026-01-01' },
   { id: 'SVC-RAD-03', name: 'Brain CT Scan (Plain)', category: 'Procedure', price: 65000, active: true, effectiveDate: '2026-01-01' },

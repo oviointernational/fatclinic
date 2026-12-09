@@ -1,6 +1,59 @@
 import { Patient, Visit, Consultation, Vitals, LabRequest, Prescription, Invoice, PaymentRecord, SystemSettings, wardName } from '../types';
 import { db } from './db';
 
+/**
+ * How a receipt itemises an invoice.
+ *
+ * `complete` prints every charge line, so a patient can see exactly what the
+ * money covered (ACT, Vitamin C, RDT, FBC, ...). `compressed` folds those lines
+ * into department totals (Pharmacy, Laboratory, ...), which keeps an 80mm
+ * thermal receipt short for a visit with many items.
+ */
+export type ReceiptMode = 'complete' | 'compressed';
+
+interface ReceiptGroup {
+  category: string;
+  itemCount: number;
+  total: number;
+}
+
+/** Invoice lines folded into one row per service category, in first-seen order. */
+function receiptGroups(invoice: Invoice): ReceiptGroup[] {
+  const groups = new Map<string, ReceiptGroup>();
+  for (const item of invoice.items) {
+    const existing = groups.get(item.serviceCategory);
+    if (existing) {
+      existing.itemCount += 1;
+      existing.total += item.totalPrice;
+    } else {
+      groups.set(item.serviceCategory, {
+        category: item.serviceCategory,
+        itemCount: 1,
+        total: item.totalPrice,
+      });
+    }
+  }
+  return [...groups.values()];
+}
+
+/** Thermal charge rows, complete by line or compressed by department. */
+function thermalChargeRows(invoice: Invoice, mode: ReceiptMode, currency: string): string {
+  if (invoice.items.length === 0) {
+    return `<tr><td colspan="2">No itemised charges.</td></tr>`;
+  }
+  return mode === 'complete'
+    ? invoice.items.map(item => `
+        <tr>
+          <td>${item.description}${item.quantity > 1 ? ` x${item.quantity}` : ''}</td>
+          <td class="right">${currency}${item.totalPrice.toLocaleString()}</td>
+        </tr>`).join('')
+    : receiptGroups(invoice).map(group => `
+        <tr>
+          <td>${group.category} (${group.itemCount})</td>
+          <td class="right">${currency}${group.total.toLocaleString()}</td>
+        </tr>`).join('');
+}
+
 export const pdfService = {
   /**
    * Opens a formatted printable window styled specifically for medical documentation and triggers print/PDF saving
@@ -566,14 +619,59 @@ export const pdfService = {
 
   /**
    * Single payment receipt details (A4).
+   *
+   * `mode` decides whether the charge section lists every invoice line
+   * (`complete`) or one row per department (`compressed`).
    */
-  exportReceipt(invoice: Invoice, receipt: PaymentRecord, patient: Patient): void {
+  exportReceipt(invoice: Invoice, receipt: PaymentRecord, patient: Patient, mode: ReceiptMode = 'complete'): void {
     const settings = db.getSettings();
     const rc = db.getReceiptSettings();
     const idx = invoice.payments.findIndex(p => p.id === receipt.id);
     const countLabel = rc.showReceiptCount && idx >= 0
       ? ` (Receipt ${idx + 1} of ${invoice.payments.length})`
       : '';
+
+    const chargeTable = invoice.items.length === 0
+      ? `<p style="font-size: 12px; color: #64748b;">No itemised charges were recorded on this invoice.</p>`
+      : mode === 'complete'
+        ? `
+      <table class="data-table">
+        <thead>
+          <tr>
+            <th>Service / Item</th>
+            <th style="text-align: center;">Qty</th>
+            <th style="text-align: right;">Unit Price</th>
+            <th style="text-align: right;">Total</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${invoice.items.map(item => `
+            <tr>
+              <td><strong>${item.description}</strong> <span style="color: #94a3b8; font-size: 11px;">(${item.serviceCategory})</span></td>
+              <td style="text-align: center;">${item.quantity}</td>
+              <td style="text-align: right;">${settings.currency}${item.unitPrice.toLocaleString()}</td>
+              <td style="text-align: right;"><strong>${settings.currency}${item.totalPrice.toLocaleString()}</strong></td>
+            </tr>`).join('')}
+        </tbody>
+      </table>`
+        : `
+      <table class="data-table">
+        <thead>
+          <tr>
+            <th>Department / Service Group</th>
+            <th style="text-align: center;">Items</th>
+            <th style="text-align: right;">Total</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${receiptGroups(invoice).map(group => `
+            <tr>
+              <td><strong>${group.category}</strong></td>
+              <td style="text-align: center;">${group.itemCount}</td>
+              <td style="text-align: right;"><strong>${settings.currency}${group.total.toLocaleString()}</strong></td>
+            </tr>`).join('')}
+        </tbody>
+      </table>`;
 
     const content = `
       <div class="doc-badge">Official Payment Receipt${countLabel}</div>
@@ -592,6 +690,11 @@ export const pdfService = {
       <h3 style="border-bottom: 1px solid #e2e8f0; padding-bottom: 6px; color: #0f172a;">Amount Received</h3>
       <div style="font-size: 26px; font-weight: 800; color: #065f46; margin: 8px 0 16px;">${settings.currency}${receipt.amount.toLocaleString()}</div>
 
+      <h3 style="border-bottom: 1px solid #e2e8f0; padding-bottom: 6px; color: #0f172a;">
+        ${mode === 'complete' ? 'Charges — Complete Itemisation' : 'Charges — Compressed Summary'}
+      </h3>
+      ${chargeTable}
+
       ${rc.showInvoicePosition ? `
       <h3 style="border-bottom: 1px solid #e2e8f0; padding-bottom: 6px; color: #0f172a;">Invoice Position After This Receipt</h3>
       <table class="data-table">
@@ -609,10 +712,15 @@ export const pdfService = {
 
   /**
    * Single payment receipt in thermal / POS (80mm) format.
+   *
+   * Complete mode lists every charge line; compressed mode prints one line per
+   * department so a long invoice still fits a short till roll.
    */
-  exportThermalReceipt(invoice: Invoice, receipt: PaymentRecord, patient: Patient): void {
+  exportThermalReceipt(invoice: Invoice, receipt: PaymentRecord, patient: Patient, mode: ReceiptMode = 'complete'): void {
     const settings = db.getSettings();
     const rc = db.getReceiptSettings();
+
+    const chargeRows = thermalChargeRows(invoice, mode, settings.currency);
 
     const content = `
       <div class="center">
@@ -643,12 +751,60 @@ export const pdfService = {
         <tr><td>Balance:</td><td class="right">${settings.currency}${invoice.balance.toLocaleString()}</td></tr>` : ''}
       </table>
       <hr class="dash" />
+      <div class="center bold">${mode === 'complete' ? 'ITEMISED CHARGES' : 'CHARGES BY DEPARTMENT'}</div>
+      <table>${chargeRows}</table>
+      <hr class="dash" />
       ${rc.showThankYou ? `<div class="center">${rc.footerMessage}<br/>${rc.tagline}</div>` : ''}
       ${rc.termsLine ? `<div class="center">${rc.termsLine}</div>` : ''}
       <div class="center">Generated: ${new Date().toLocaleString()}</div>
     `;
 
     this.printThermalDocument(`Receipt_${receipt.receiptNumber}`, content);
+  },
+
+  /**
+   * Thermal / POS bill summary for an invoice that has no payment receipt yet.
+   * The Billing Summary printer uses this fallback so the control still works
+   * immediately after charges are raised.
+   */
+  exportThermalInvoice(invoice: Invoice, patient: Patient, mode: ReceiptMode = 'complete'): void {
+    const settings = db.getSettings();
+    const rc = db.getReceiptSettings();
+    const chargeRows = thermalChargeRows(invoice, mode, settings.currency);
+
+    const content = `
+      <div class="center">
+        <div class="big">${rc.hospitalName}</div>
+        <div>${rc.address}</div>
+        <div>Tel: ${rc.phone}${rc.email ? ` • ${rc.email}` : ''}</div>
+      </div>
+      <hr class="dash" />
+      <div class="center bold">*** BILL SUMMARY ***</div>
+      <hr class="dash" />
+      <table>
+        <tr><td>Patient:</td><td class="right">${patient.firstName} ${patient.lastName}</td></tr>
+        <tr><td>Hospital ID:</td><td class="right">${patient.id}</td></tr>
+        <tr><td>Invoice:</td><td class="right">${invoice.id}</td></tr>
+        <tr><td>Date:</td><td class="right">${invoice.date}</td></tr>
+      </table>
+      <hr class="dash" />
+      <div class="center bold">${mode === 'complete' ? 'ITEMISED CHARGES' : 'CHARGES BY DEPARTMENT'}</div>
+      <table>${chargeRows}</table>
+      <hr class="dash" />
+      <table>
+        <tr><td>Subtotal:</td><td class="right">${settings.currency}${invoice.subtotal.toLocaleString()}</td></tr>
+        ${invoice.discount > 0 ? `<tr><td>Discount:</td><td class="right">- ${settings.currency}${invoice.discount.toLocaleString()}</td></tr>` : ''}
+        <tr class="big"><td>TOTAL:</td><td class="right">${settings.currency}${invoice.total.toLocaleString()}</td></tr>
+        <tr><td>Paid:</td><td class="right">${settings.currency}${invoice.paidAmount.toLocaleString()}</td></tr>
+        <tr class="big"><td>BALANCE:</td><td class="right">${settings.currency}${invoice.balance.toLocaleString()}</td></tr>
+      </table>
+      <hr class="dash" />
+      ${rc.showThankYou ? `<div class="center">${rc.footerMessage}<br/>${rc.tagline}</div>` : ''}
+      ${rc.termsLine ? `<div class="center">${rc.termsLine}</div>` : ''}
+      <div class="center">Generated: ${new Date().toLocaleString()}</div>
+    `;
+
+    this.printThermalDocument(`Invoice_${invoice.id}`, content);
   },
 
   /**

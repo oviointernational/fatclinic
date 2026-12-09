@@ -1194,7 +1194,7 @@ export const ConsultationForm: React.FC<ConsultationFormProps> = ({
         <div className="flex items-center space-x-1 text-slate-600 dark:text-slate-300">
           <Calendar className="w-3 h-3 text-blue-500" />
           <select value={currentVisitId} onChange={e => setCurrentVisitId(e.target.value)} className="bg-transparent font-semibold focus:outline-none cursor-pointer hover:underline max-w-[220px] text-[11px]">
-            {visits.length === 0 ? <option value="">No visits yet</option> : visits.map(v => <option key={v.id} value={v.id} className="bg-white dark:bg-dark-card text-slate-900 dark:text-slate-100">Visit: {v.visitDate} ({v.visitType}) - {v.status}</option>)}
+            {visits.length === 0 ? <option value="">No visits yet</option> : visits.map(v => <option key={v.id} value={v.id} className="bg-white dark:bg-dark-card text-slate-900 dark:text-slate-100">Visit: {v.visitDate} ({v.visitTypeName || v.visitType}) - {v.status}</option>)}
           </select>
         </div>
         <span className="text-slate-500 text-[11px] hidden lg:inline">Age: {patient?.age || '—'}y • BP: {vitals ? `${vitals.systolicBp}/${vitals.diastolicBp}` : 'N/A'} • Temp: {vitals ? `${vitals.temperature}°C` : 'N/A'}</span>
@@ -1321,7 +1321,7 @@ export const ConsultationForm: React.FC<ConsultationFormProps> = ({
                       <h3 className="text-lg font-extrabold leading-none">{patient.firstName} {patient.middleName ? patient.middleName + ' ' : ''}{patient.lastName}</h3>
                       <p className="text-xs font-mono bg-white/20 inline-block px-2 py-0.5 rounded-full mt-1">{patient.id} • {patient.age} yrs • {patient.sex}</p>
                       <div className="flex flex-wrap items-center gap-2 mt-2 text-[11px]">
-                        <span className="bg-white/20 px-2 py-1 rounded-full flex items-center space-x-1"><Calendar className="w-3 h-3" /><span>Visit: {activeVisit?.visitDate} ({activeVisit?.visitType})</span></span>
+                        <span className="bg-white/20 px-2 py-1 rounded-full flex items-center space-x-1"><Calendar className="w-3 h-3" /><span>Visit: {activeVisit?.visitDate} ({activeVisit?.visitTypeName || activeVisit?.visitType})</span></span>
                         <span className={`px-2 py-1 rounded-full font-bold ${activeVisit?.status==='In Consultation' ? 'bg-amber-400 text-amber-900' : 'bg-white/90 text-emerald-700'}`}>{activeVisit?.status}</span>
                       </div>
                     </div>
@@ -1431,7 +1431,7 @@ export const ConsultationForm: React.FC<ConsultationFormProps> = ({
                   <h4 className="text-xs font-extrabold uppercase tracking-wider opacity-80 mb-2 flex items-center space-x-1"><FileText className="w-3.5 h-3.5" /><span>Visit Summary</span></h4>
                   <div className="text-xs space-y-1">
                     <div className="flex justify-between"><span className="opacity-60">Reason</span><span className="font-semibold text-right max-w-[150px] truncate">{activeVisit?.reasonForVisit || '—'}</span></div>
-                    <div className="flex justify-between"><span className="opacity-60">Type</span><span className="font-semibold">{activeVisit?.visitType}</span></div>
+                    <div className="flex justify-between"><span className="opacity-60">Type</span><span className="font-semibold">{activeVisit?.visitTypeName || activeVisit?.visitType}</span></div>
                     <div className="flex justify-between"><span className="opacity-60">Date</span><span className="font-mono">{activeVisit?.visitDate} {activeVisit?.visitTime}</span></div>
                   </div>
                 </div>
@@ -2309,7 +2309,7 @@ export const ConsultationForm: React.FC<ConsultationFormProps> = ({
       {showAdmit && activeVisit && patient && (
         <AdmitDialog
           title={`Admit ${patient.firstName} ${patient.lastName}`}
-          subtitle={`Visit ${activeVisit.visitDate} • ${activeVisit.visitType}`}
+          subtitle={`Visit ${activeVisit.visitDate} • ${activeVisit.visitTypeName || activeVisit.visitType}`}
           onClose={() => setShowAdmit(false)}
           onConfirm={(ward) => {
             try {

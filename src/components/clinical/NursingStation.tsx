@@ -519,7 +519,7 @@ export const NursingStation: React.FC<NursingStationProps> = ({
           <div className="flex items-center space-x-1 text-xs">
             <Calendar className="w-3.5 h-3.5 text-blue-500" />
             <select value={activeVisitId} onChange={e => { setActiveVisitId(e.target.value); const v = patientVisits.find(x => x.id === e.target.value); if (v && onSelectVisit) onSelectVisit(v); }} className="bg-transparent font-semibold focus:outline-none cursor-pointer max-w-[280px]">
-              {patientVisits.length === 0 ? <option value="">No visits yet — add one</option> : patientVisits.map(v => <option key={v.id} value={v.id}>Visit: {v.visitDate} ({v.visitType}) - {v.status}</option>)}
+              {patientVisits.length === 0 ? <option value="">No visits yet — add one</option> : patientVisits.map(v => <option key={v.id} value={v.id}>Visit: {v.visitDate} ({v.visitTypeName || v.visitType}) - {v.status}</option>)}
             </select>
           </div>
           <button type="button" onClick={() => { setPatientSearch(''); setShowPatientSearch(true); }} className="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-teal-50 text-teal-700 border border-teal-200 flex items-center space-x-1"><Plus className="w-3 h-3" /><span>Add Patient</span></button>
@@ -965,7 +965,7 @@ export const NursingStation: React.FC<NursingStationProps> = ({
       {showAdmit && activeVisit && activePatient && (
         <AdmitDialog
           title={`Admit ${activePatient.firstName} ${activePatient.lastName}`}
-          subtitle={`Visit ${activeVisit.visitDate} • ${activeVisit.visitType}`}
+          subtitle={`Visit ${activeVisit.visitDate} • ${activeVisit.visitTypeName || activeVisit.visitType}`}
           onClose={() => setShowAdmit(false)}
           onConfirm={(ward) => {
             try {

@@ -444,7 +444,7 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({
                         {p?.firstName} {p?.lastName}
                       </div>
                       <div className="text-[10px] text-slate-400">
-                        {v.patientId} • Encounter: {v.visitDate} ({v.visitType})
+                        {v.patientId} • Encounter: {v.visitDate} ({v.visitTypeName || v.visitType})
                       </div>
                     </div>
                   </div>

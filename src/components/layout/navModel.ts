@@ -151,7 +151,7 @@ export const MAIN_NAV: MainNavItem[] = [
     // `PATIENTS.VIEW` alone would leave both of them unable to do their job.
     id: 'patients', label: 'Front Desk', sublabel: 'Reception & Cashier',
     icon: 'Users', color: 'from-blue-500 to-indigo-600',
-    anyOf: ['PATIENTS.VIEW', 'PATIENTS.REGISTER', 'PATIENTS.EDIT', 'PATIENTS.BOOKINGS', ...BILLING_KEYS],
+    anyOf: ['PATIENTS.VIEW', 'PATIENTS.REGISTER', 'PATIENTS.EDIT', 'PATIENTS.CREATE_VISIT', 'PATIENTS.BOOKINGS', ...BILLING_KEYS],
   },
   {
     id: 'clinical', label: 'Clinical', sublabel: 'Consultation & Nursing',
@@ -304,6 +304,10 @@ export const SUB_NAV: Record<MainNavId, SubNavGroup> = {
     items: [
       { id: 'all_patients', label: 'Patient Directory & Queue', icon: 'Users', anyOf: ['PATIENTS.VIEW'] },
       { id: 'register_patient', label: 'Register Patient', icon: 'UserPlus', anyOf: ['PATIENTS.REGISTER'] },
+      // The visit-type list lives here, not in Patient Directory: reception
+      // chooses a priced visit type, starts the encounter and the fee lands on
+      // the visit invoice in one action.
+      { id: 'new_visit', label: 'Patient Register → New Visit', icon: 'CalendarPlus', anyOf: ['PATIENTS.CREATE_VISIT'], badge: 'Priced' },
       { id: 'online_bookings', label: 'Online Bookings & Code', icon: 'Globe', anyOf: ['PATIENTS.BOOKINGS'], badge: 'New' },
       { id: 'patient_timeline', label: 'Patient Timeline', icon: 'Clock', anyOf: ['PATIENTS.VIEW'] },
       // Money from here down. A doctor holds PATIENTS.VIEW and BILLING.INVOICES,

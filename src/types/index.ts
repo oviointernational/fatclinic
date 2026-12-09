@@ -102,6 +102,13 @@ export interface Visit {
   visitDate: string; // YYYY-MM-DD
   visitTime: string; // HH:mm
   visitType: 'New Visit' | 'Follow-up' | 'Emergency' | 'Routine';
+  /**
+   * The exact visit-type catalogue entry chosen at the front desk, e.g.
+   * "New patient registration - Medical". `visitType` stays the four-value
+   * clinical classification the rest of the workflow understands; this preserves
+   * the priced name that was selected and billed.
+   */
+  visitTypeName?: string;
   status: 
     | 'Awaiting Vitals' 
     | 'With Nurse' 
@@ -377,6 +384,13 @@ export interface ServicePriceItem {
   price: number;
   active: boolean;
   effectiveDate: string;
+  /**
+   * True when this catalogue row is a Front Desk visit type. Visit types are
+   * ordinary service prices, so they inherit the same Admin editor and sync
+   * path, but they are listed as booking choices on Patient Register -> New
+   * Visit and are excluded from the general service picker.
+   */
+  isVisitType?: boolean;
 }
 
 export interface InvoiceItem {

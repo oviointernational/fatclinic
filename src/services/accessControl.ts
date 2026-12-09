@@ -85,6 +85,11 @@ export function canAddBill(user: User, customRole?: CustomRole): boolean {
   return hasPermission(user, 'BILLING.ADD_BILL', customRole);
 }
 
+/** Whether this person may start a visit / encounter tab. */
+export function canCreateVisit(user: User, customRole?: CustomRole): boolean {
+  return hasPermission(user, 'PATIENTS.CREATE_VISIT', customRole);
+}
+
 // ---------------------------------------------------------------------------
 // The two predicates everything else is built from
 // ---------------------------------------------------------------------------
@@ -178,6 +183,7 @@ export interface Access {
   canSeeRevenue: () => boolean;
   canReceivePayment: () => boolean;
   canAddBill: () => boolean;
+  canCreateVisit: () => boolean;
   canOpenMainNav: (nav: MainNavId) => boolean;
   canOpenSubNav: (nav: MainNavId, sub: SubNavId) => boolean;
   permittedMainNavs: () => MainNavItem[];
@@ -215,6 +221,7 @@ export function denyAllAccess(): Access {
     canSeeRevenue: nothing,
     canReceivePayment: nothing,
     canAddBill: nothing,
+    canCreateVisit: nothing,
     canOpenMainNav: nothing,
     canOpenSubNav: nothing,
     permittedMainNavs: () => [],
@@ -239,6 +246,7 @@ export function accessFor(
     canSeeRevenue: () => canSeeRevenue(user, customRole),
     canReceivePayment: () => canReceivePayment(user, customRole),
     canAddBill: () => canAddBill(user, customRole),
+    canCreateVisit: () => canCreateVisit(user, customRole),
     canOpenMainNav: (nav: MainNavId) => canOpenMainNav(user, nav, customRole),
     canOpenSubNav: (nav: MainNavId, sub: SubNavId) => canOpenSubNav(user, nav, sub, customRole),
     permittedMainNavs: () => permittedMainNavs(user, customRole),

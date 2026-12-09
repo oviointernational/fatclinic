@@ -140,7 +140,7 @@ export const VisitTabsView: React.FC<VisitTabsViewProps> = ({
               <span className={`text-[9px] px-1.5 py-0.2 rounded font-semibold ${
                 ['Completed', 'Discharged', 'Treated'].includes(visit.status) ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300' : 'bg-amber-100 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300'
               }`}>
-                {visit.visitType}
+                {visit.visitTypeName || visit.visitType}
               </span>
             </button>
           );
@@ -174,7 +174,7 @@ export const VisitTabsView: React.FC<VisitTabsViewProps> = ({
                     </span>
                     <span className="text-xs text-slate-400">({activeVisit.visitTime})</span>
                     <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-slate-100 dark:bg-dark-surface text-slate-600 dark:text-slate-300">
-                      {activeVisit.visitType}
+                      {activeVisit.visitTypeName || activeVisit.visitType}
                     </span>
                   </div>
                   <p className="text-xs text-slate-500 mt-0.5">

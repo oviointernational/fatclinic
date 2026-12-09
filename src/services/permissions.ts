@@ -46,7 +46,7 @@ export const PERMISSION_TREE: PermissionNode[] = [
       { key: 'PATIENTS.VIEW', label: 'View patient directory' },
       { key: 'PATIENTS.REGISTER', label: 'Register patient' },
       { key: 'PATIENTS.EDIT', label: 'Edit patient records' },
-      { key: 'PATIENTS.CREATE_VISIT', label: 'Create visit / encounter tabs', hint: 'Front Desk is denied this by default' },
+      { key: 'PATIENTS.CREATE_VISIT', label: 'Create visit / encounter tabs', hint: 'Front Desk needs this for Patient Register -> New Visit' },
       { key: 'PATIENTS.BOOKINGS', label: 'Manage online bookings' },
     ],
   },
@@ -380,7 +380,10 @@ export const BASE_ROLE_PERMISSIONS: Record<UserRole, string[]> = {
   PHARMACIST: ['DASHBOARD.VIEW', 'PHARMACY', 'CLINICAL.ALERTS.VIEW', 'AI'],
   RADIOLOGIST: ['DASHBOARD.VIEW', 'RADIOLOGY', 'CLINICAL.ALERTS.VIEW', 'AI'],
   PHYSIOTHERAPIST: ['DASHBOARD.VIEW', 'PHYSIOTHERAPY', 'CLINICAL.ALERTS.VIEW', 'AI'],
-  FRONT_DESK: ['DASHBOARD.VIEW', 'PATIENTS.VIEW', 'PATIENTS.REGISTER', 'PATIENTS.EDIT', 'PATIENTS.BOOKINGS', 'BILLING'],
+  // Front Desk's "Patient Register -> New Visit" screen starts the encounter
+  // and raises its priced visit fee, so the base reception role holds both the
+  // visit permission and BILLING.ADD_BILL (through BILLING).
+  FRONT_DESK: ['DASHBOARD.VIEW', 'PATIENTS.VIEW', 'PATIENTS.REGISTER', 'PATIENTS.EDIT', 'PATIENTS.CREATE_VISIT', 'PATIENTS.BOOKINGS', 'BILLING'],
   BILLING_OFFICER: ['DASHBOARD.VIEW', 'PATIENTS.VIEW', 'BILLING', 'BILLING.PRICE_SCHEDULE'],
 };
 

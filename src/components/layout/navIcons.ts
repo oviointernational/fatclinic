@@ -15,7 +15,7 @@ import {
   UserPlus, Clock, BookOpen, TestTube, Bug, Dna, Microscope, FileCheck2, Inbox, Package,
   Receipt, CreditCard, Coins, TrendingUp, PieChart, DollarSign, Sparkles, ShieldCheck, UserCog,
   Sliders, Building, Globe, Boxes, FileSpreadsheet, BarChart3, UserCheck, Bell, LayoutGrid,
-  CheckCircle2, CircleHelp, type LucideIcon,
+  CheckCircle2, CalendarPlus, CircleHelp, type LucideIcon,
 } from 'lucide-react';
 
 export const NAV_ICONS: Record<string, LucideIcon> = {
@@ -23,7 +23,7 @@ export const NAV_ICONS: Record<string, LucideIcon> = {
   UserPlus, Clock, BookOpen, TestTube, Bug, Dna, Microscope, FileCheck2, Inbox, Package,
   Receipt, CreditCard, Coins, TrendingUp, PieChart, DollarSign, Sparkles, ShieldCheck, UserCog,
   Sliders, Building, Globe, Boxes, FileSpreadsheet, BarChart3, UserCheck, Bell, LayoutGrid,
-  CheckCircle2,
+  CheckCircle2, CalendarPlus,
 };
 
 /** The component for an icon name, or a visible placeholder if the name is wrong. */

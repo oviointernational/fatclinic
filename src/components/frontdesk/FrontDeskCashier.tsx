@@ -4,6 +4,7 @@ import { useCurrentUser } from '../../context/AuthContext';
 import { useAccess } from '../../hooks/useAccess';
 import { useSyncDb } from '../../hooks/useSyncDb';
 import { pdfService } from '../../services/pdfService';
+import type { ReceiptMode } from '../../services/pdfService';
 import { Invoice, PaymentRecord, Patient } from '../../types';
 import {
   Search,
@@ -63,6 +64,9 @@ export const FrontDeskCashier: React.FC<FrontDeskCashierProps> = ({ onOpenProfil
 
   // Receipt details dialog (click an individual receipt)
   const [receiptDetail, setReceiptDetail] = useState<{ receipt: PaymentRecord; invoice: Invoice } | null>(null);
+  // Complete itemises every charge; compressed folds them into department
+  // totals. The same choice drives both the A4 and thermal buttons.
+  const [receiptMode, setReceiptMode] = useState<ReceiptMode>('complete');
 
   // Print-to dialog (select visits, or end-to-end, then print statement)
   const [showPrintDialog, setShowPrintDialog] = useState(false);
@@ -149,6 +153,45 @@ export const FrontDeskCashier: React.FC<FrontDeskCashierProps> = ({ onOpenProfil
   const filteredTotalPaid = filteredInvoices.reduce((s, i) => s + i.paidAmount, 0);
   const filteredTotalBalance = filteredInvoices.reduce((s, i) => s + i.balance, 0);
 
+  // The Billing Summary printer prints a real receipt, not an invoice: the
+  // latest payment across this patient, preferring the invoice currently being
+  // viewed so the button matches what the cashier sees on screen.
+  const latestReceiptForPatient = useMemo(() => {
+    if (!selectedPatient) return null;
+    const invoicePool = selectedInvoice && selectedInvoice.payments.length > 0
+      ? [selectedInvoice, ...db.getInvoices(selectedPatient.id).filter(i => i.id !== selectedInvoice.id)]
+      : db.getInvoices(selectedPatient.id);
+    let best: { invoice: Invoice; receipt: PaymentRecord; at: number } | null = null;
+    for (const inv of invoicePool) {
+      for (const receipt of inv.payments) {
+        const at = new Date(receipt.paidAt).getTime();
+        if (!best || at > best.at) best = { invoice: inv, receipt, at };
+      }
+    }
+    return best;
+  }, [selectedPatient?.id, selectedInvoice?.id, selectedInvoice?.payments.length, syncTick]);
+
+  const thermalFallbackInvoice = selectedInvoice || filteredInvoices[0] || patientInvoices[0] || null;
+  const canPrintThermal = !!latestReceiptForPatient || !!thermalFallbackInvoice;
+
+  const printLatestThermalReceipt = () => {
+    if (!selectedPatient) return;
+    if (latestReceiptForPatient) {
+      pdfService.exportThermalReceipt(
+        latestReceiptForPatient.invoice,
+        latestReceiptForPatient.receipt,
+        selectedPatient,
+        receiptMode
+      );
+      return;
+    }
+    if (thermalFallbackInvoice) {
+      pdfService.exportThermalInvoice(thermalFallbackInvoice, selectedPatient, receiptMode);
+      return;
+    }
+    alert('There is no bill or receipt to print yet.');
+  };
+
   // Push to nurse
   const handlePushToNurse = () => {
     if (!selectedPatient || !latestVisit) return;
@@ -187,7 +230,7 @@ export const FrontDeskCashier: React.FC<FrontDeskCashierProps> = ({ onOpenProfil
   // add-bill dialog helpers — universal billing, single invoice per visit
   const visitIdForBill = selectedPatient ? (db.getVisits(selectedPatient.id)[0]?.id || `VST-${Date.now()}`) : '';
   const servicesForTab = useMemo(() => {
-    const all = db.getServicePrices().filter(s => s.active);
+    const all = db.getServicePrices().filter(s => s.active && !s.isVisitType);
     switch (billTab) {
       case 'physician': return all.filter(s => s.category === 'Consultation' || s.category === 'Other');
       case 'nursing': return all.filter(s => s.category === 'Nursing' || s.category === 'Procedure');
@@ -232,7 +275,7 @@ export const FrontDeskCashier: React.FC<FrontDeskCashierProps> = ({ onOpenProfil
   ];
 
   const stageBillType = (preset: { label: string; matchId: string; matchName: RegExp }) => {
-    const all = db.getServicePrices().filter(s => s.active);
+    const all = db.getServicePrices().filter(s => s.active && !s.isVisitType);
     const svc = all.find(s => s.id === preset.matchId) || all.find(s => preset.matchName.test(s.name));
     if (!svc) { alert(`${preset.label} fee is not in the price list — ask Admin to add it under Master Pricing Matrix.`); return; }
     setStaged(prev => prev.some(x => x.description === svc.name) ? prev : [...prev, { serviceCategory: svc.category, description: svc.name, quantity: 1, unitPrice: svc.price }]);
@@ -374,16 +417,36 @@ export const FrontDeskCashier: React.FC<FrontDeskCashierProps> = ({ onOpenProfil
 
           <div className="lg:col-span-5 flex flex-col space-y-3 overflow-y-auto min-h-0">
             <div className="p-5 rounded-2xl bg-white dark:bg-dark-card border shadow-sm flex-shrink-0">
-              <div className="flex items-center justify-between border-b pb-3 mb-3">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b pb-3 mb-3">
                 <h3 className="text-sm font-extrabold">Billing Summary</h3>
-                <button onClick={openPayDialog} disabled={filteredTotalBalance <= 0 || !isController} className="px-3 py-1.5 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white disabled:opacity-40 flex items-center space-x-1"><Wallet className="w-3.5 h-3.5" /><span>Pay</span></button>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <select
+                    value={receiptMode}
+                    onChange={e => setReceiptMode(e.target.value as ReceiptMode)}
+                    className="px-2 py-1.5 rounded-xl text-[11px] font-bold bg-slate-50 dark:bg-dark-surface border border-light-border dark:border-dark-border"
+                    title="Choose what the printed receipt itemises"
+                  >
+                    <option value="complete">Complete receipt</option>
+                    <option value="compressed">Compressed receipt</option>
+                  </select>
+                  <button
+                    onClick={printLatestThermalReceipt}
+                    disabled={!canPrintThermal}
+                    className="px-2.5 py-1.5 rounded-xl text-[11px] font-bold bg-slate-800 hover:bg-slate-900 text-white disabled:opacity-40 flex items-center space-x-1"
+                    title={latestReceiptForPatient ? `Print receipt ${latestReceiptForPatient.receipt.receiptNumber} on the thermal printer` : thermalFallbackInvoice ? `Print bill ${thermalFallbackInvoice.id} on the thermal printer` : 'Raise a bill or record a payment to print'}
+                  >
+                    <Printer className="w-3.5 h-3.5" />
+                    <span>Thermal</span>
+                  </button>
+                  <button onClick={openPayDialog} disabled={filteredTotalBalance <= 0 || !isController} className="px-3 py-1.5 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white disabled:opacity-40 flex items-center space-x-1"><Wallet className="w-3.5 h-3.5" /><span>Pay</span></button>
+                </div>
               </div>
               <div className="grid grid-cols-3 gap-2 text-center text-xs">
                 <div className="p-2.5 rounded-xl bg-slate-50 border"><div className="text-[10px] font-bold text-slate-400 uppercase">Billed</div><div className="font-extrabold">{settings.currency}{filteredTotalBilled.toLocaleString()}</div></div>
                 <div className="p-2.5 rounded-xl bg-emerald-50 border border-emerald-200"><div className="text-[10px] font-bold text-slate-400 uppercase">Paid</div><div className="font-extrabold text-emerald-600">{settings.currency}{filteredTotalPaid.toLocaleString()}</div></div>
                 <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200"><div className="text-[10px] font-bold text-slate-400 uppercase">Balance</div><div className="font-extrabold text-rose-600">{settings.currency}{filteredTotalBalance.toLocaleString()}</div></div>
               </div>
-              <p className="text-[11px] text-slate-500 mt-3">Use <strong>Pay</strong> to record a <strong>Full Payment</strong> or a <strong>Partial Payment</strong> with its means of payment — POS, Transfer, Cash, Card or Insurance. Payments apply oldest-first across the viewed bills and each issues an official receipt.</p>
+              <p className="text-[11px] text-slate-500 mt-3">Use <strong>Pay</strong> to record a <strong>Full Payment</strong> or a <strong>Partial Payment</strong> with its means of payment — POS, Transfer, Cash, Card or Insurance. Payments apply oldest-first across the viewed bills and each issues an official receipt. <strong>Thermal</strong> reprints the latest receipt on the POS printer; choose <strong>Complete</strong> to itemise every charge or <strong>Compressed</strong> to group them by department.</p>
               {!isController && <p className="text-[11px] font-bold text-amber-600 mt-2">Read-only: requires the "Receive / part payment" permission to collect payments.</p>}
             </div>
             <div className="p-4 rounded-2xl bg-white dark:bg-dark-card border shadow-sm flex flex-col max-h-[300px] flex-shrink-0">
@@ -531,10 +594,21 @@ export const FrontDeskCashier: React.FC<FrontDeskCashierProps> = ({ onOpenProfil
               <div className="px-3 py-2 flex justify-between"><span className="text-slate-500">Total paid</span><strong className="font-mono text-emerald-600">{settings.currency}{receiptDetail.invoice.paidAmount.toLocaleString()}</strong></div>
               <div className="px-3 py-2 flex justify-between"><span className="text-slate-500">Balance</span><strong className="font-mono text-rose-600">{settings.currency}{receiptDetail.invoice.balance.toLocaleString()}</strong></div>
             </div>
-            <div className="flex justify-end space-x-2 pt-1">
+            <div>
+              <label className="block font-bold mb-1">Receipt format:</label>
+              <select
+                value={receiptMode}
+                onChange={e => setReceiptMode(e.target.value as ReceiptMode)}
+                className="w-full px-3 py-2 rounded-xl bg-slate-50 border font-bold"
+              >
+                <option value="complete">Complete receipt — itemise every charge</option>
+                <option value="compressed">Compressed receipt — group by department</option>
+              </select>
+            </div>
+            <div className="flex flex-wrap justify-end gap-2 pt-1">
               <button onClick={() => setReceiptDetail(null)} className="px-4 py-2 rounded-xl text-xs font-bold border">Close</button>
-              <button onClick={() => pdfService.exportReceipt(receiptDetail.invoice, receiptDetail.receipt, selectedPatient)} className="px-4 py-2 rounded-xl text-xs font-bold bg-blue-600 hover:bg-blue-700 text-white flex items-center space-x-1"><Printer className="w-3.5 h-3.5" /><span>Print (A4)</span></button>
-              <button onClick={() => pdfService.exportThermalReceipt(receiptDetail.invoice, receiptDetail.receipt, selectedPatient)} className="px-4 py-2 rounded-xl text-xs font-bold bg-slate-800 hover:bg-slate-900 text-white flex items-center space-x-1"><Receipt className="w-3.5 h-3.5" /><span>Thermal POS</span></button>
+              <button onClick={() => pdfService.exportReceipt(receiptDetail.invoice, receiptDetail.receipt, selectedPatient, receiptMode)} className="px-4 py-2 rounded-xl text-xs font-bold bg-blue-600 hover:bg-blue-700 text-white flex items-center space-x-1"><Printer className="w-3.5 h-3.5" /><span>Print (A4)</span></button>
+              <button onClick={() => pdfService.exportThermalReceipt(receiptDetail.invoice, receiptDetail.receipt, selectedPatient, receiptMode)} className="px-4 py-2 rounded-xl text-xs font-bold bg-slate-800 hover:bg-slate-900 text-white flex items-center space-x-1"><Receipt className="w-3.5 h-3.5" /><span>Thermal POS</span></button>
             </div>
           </div>
         </div>
@@ -568,7 +642,7 @@ export const FrontDeskCashier: React.FC<FrontDeskCashierProps> = ({ onOpenProfil
                     <div className="flex items-center space-x-2 min-w-0">
                       <input type="checkbox" readOnly checked={checked} className="w-4 h-4 rounded text-blue-600 flex-shrink-0" />
                       <div className="min-w-0">
-                        <div className="font-bold">{v.visitDate} • {v.visitType} • {v.status}</div>
+                        <div className="font-bold">{v.visitDate} • {v.visitTypeName || v.visitType} • {v.status}</div>
                         <div className="text-[11px] text-slate-500 truncate">{v.reasonForVisit || 'General'} {inv ? `• Billed ${settings.currency}${inv.total.toLocaleString()}` : '• Not billed'}</div>
                       </div>
                     </div>

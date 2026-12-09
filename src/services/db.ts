@@ -635,7 +635,11 @@ class FatClinicDatabase {
     );
   }
 
-  public registerPatient(patientData: Omit<Patient, 'id' | 'registeredAt'>, creator: User): Patient {
+  public registerPatient(
+    patientData: Omit<Patient, 'id' | 'registeredAt'>,
+    creator: User,
+    options: { createInitialVisit?: boolean } = {}
+  ): Patient {
     const currentYear = new Date().getFullYear();
     const count = this.patients.length + 1;
     const patientId = `${this.settings.patientPrefix}-${currentYear}-${String(count).padStart(5, '0')}`;
@@ -649,15 +653,21 @@ class FatClinicDatabase {
     this.patients = [newPatient, ...this.patients];
     saveStorage(STORAGE_KEYS.PATIENTS, this.patients);
 
-    // Automatically create initial visit
-    const initialVisit = this.createVisit({
-      patientId: newPatient.id,
-      visitDate: new Date().toISOString().split('T')[0],
-      visitTime: new Date().toTimeString().slice(0, 5),
-      visitType: 'New Visit',
-      status: 'Awaiting Vitals',
-      reasonForVisit: 'Initial Registration & Triage'
-    }, creator);
+    // Registration from the directory starts an initial triage visit. A caller
+    // that is about to start a specific, priced visit type (Front Desk's Patient
+    // Register -> New Visit, or an online-booking check-in) passes
+    // `createInitialVisit: false` so the patient does not end up with two visits
+    // for the same arrival.
+    const initialVisit = options.createInitialVisit === false
+      ? null
+      : this.createVisit({
+          patientId: newPatient.id,
+          visitDate: new Date().toISOString().split('T')[0],
+          visitTime: new Date().toTimeString().slice(0, 5),
+          visitType: 'New Visit',
+          status: 'Awaiting Vitals',
+          reasonForVisit: 'Initial Registration & Triage'
+        }, creator);
 
     this.log({
       userId: creator.id,
@@ -667,7 +677,9 @@ class FatClinicDatabase {
       patientName: `${newPatient.firstName} ${newPatient.lastName}`,
       action: 'REGISTER_PATIENT',
       category: 'PATIENT',
-      details: `Registered new patient ${newPatient.firstName} ${newPatient.lastName} (${newPatient.id}). Initial visit ${initialVisit.id} created.`
+      details: `Registered new patient ${newPatient.firstName} ${newPatient.lastName} (${newPatient.id}).${
+        initialVisit ? ` Initial visit ${initialVisit.id} created.` : ''
+      }`
     });
 
     this.notify();
@@ -724,6 +736,84 @@ class FatClinicDatabase {
 
     this.notify();
     return newVisit;
+  }
+
+  /**
+   * The four-value clinical visit type the rest of the app gates on, inferred
+   * from the priced catalogue name. The exact catalogue name lives beside it in
+   * `visitTypeName`, so no clinical workflow has to understand "ANC booking"
+   * while the front desk still sees the name that was actually charged.
+   */
+  private legacyVisitTypeFor(visitTypeName: string): Visit['visitType'] {
+    const name = visitTypeName.toLowerCase();
+    if (name.includes('emergency')) return 'Emergency';
+    if (name.includes('follow-up') || name.includes('follow up')) return 'Follow-up';
+    if (name.includes('routine') || name.includes('check-up')) return 'Routine';
+    return 'New Visit';
+  }
+
+  /** The active, priced visit types shown on Patient Register -> New Visit. */
+  public getVisitTypes(activeOnly: boolean = true): ServicePriceItem[] {
+    return this.services
+      .filter(s => s.isVisitType && (!activeOnly || s.active))
+      .sort((a, b) => a.name.localeCompare(b.name));
+  }
+
+  public getVisitTypeById(serviceId: string): ServicePriceItem | undefined {
+    return this.services.find(s => s.id === serviceId && s.isVisitType);
+  }
+
+  /**
+   * Start a priced visit for an existing patient and raise its fee on the visit
+   * invoice. This is the single write path behind Front Desk's New Visit screen:
+   * the visit and the bill are created together, so a selected fee can never be
+   * "forgotten" between reception and the cashier.
+   */
+  public startVisitForPatient(
+    patientId: string,
+    visitTypeServiceId: string,
+    officer: User,
+    options: { visitDate?: string; reasonForVisit?: string } = {}
+  ): { visit: Visit; invoice: Invoice } {
+    const patient = this.getPatientById(patientId);
+    if (!patient) throw new Error(`Patient ${patientId} was not found.`);
+
+    const service = this.getVisitTypeById(visitTypeServiceId);
+    if (!service || !service.active) {
+      throw new Error('Choose an active visit type from the synced price catalogue.');
+    }
+    if (!this.canCreateVisit(officer)) {
+      throw new Error('Starting a visit requires the "Create visit / encounter tabs" permission.');
+    }
+    if (!this.canAddBill(officer)) {
+      throw new Error('This visit type carries a fee, so it also requires the "Add bill items" permission.');
+    }
+
+    const visitDate = options.visitDate || new Date().toISOString().split('T')[0];
+    const visit = this.createVisit({
+      patientId: patient.id,
+      visitDate,
+      visitTime: new Date().toTimeString().slice(0, 5),
+      visitType: this.legacyVisitTypeFor(service.name),
+      visitTypeName: service.name,
+      status: 'Awaiting Vitals',
+      reasonForVisit: options.reasonForVisit || service.name
+    }, officer);
+
+    const invoice = this.createFrontDeskBill(
+      patient.id,
+      visit.id,
+      [{
+        serviceCategory: service.category,
+        description: service.name,
+        quantity: 1,
+        unitPrice: service.price
+      }],
+      false,
+      officer
+    );
+
+    return { visit, invoice };
   }
 
   public updateVisitStatus(visitId: string, status: Visit['status'], modifier: User): void {
@@ -1284,6 +1374,11 @@ class FatClinicDatabase {
     return hasPermission(officer, 'BILLING.RECEIVE_PAYMENT', customRole);
   }
 
+  private canCreateVisit(officer: User): boolean {
+    const customRole = officer.customRoleId ? this.getCustomRoleById(officer.customRoleId) : undefined;
+    return hasPermission(officer, 'PATIENTS.CREATE_VISIT', customRole);
+  }
+
   private canAddBill(officer: User): boolean {
     const customRole = officer.customRoleId ? this.getCustomRoleById(officer.customRoleId) : undefined;
     return hasPermission(officer, 'BILLING.ADD_BILL', customRole);
@@ -1437,11 +1532,11 @@ class FatClinicDatabase {
     return newBooking;
   }
 
-  public convertBookingToPatient(bookingIdOrCode: string, officerUser: User): { patient: Patient; visit: Visit } {
-    const booking = this.onlineBookings.find(b => b.id === bookingIdOrCode || b.patientCode.toUpperCase() === bookingIdOrCode.trim().toUpperCase());
-    if (!booking) throw new Error('Online booking record not found');
-
-    const patient = this.registerPatient({
+  private patientFromBooking(booking: OnlineBooking, officerUser: User): Patient {
+    // `createInitialVisit: false` because both check-in paths below create the
+    // real visit themselves. Registering first then creating a second visit is
+    // how a single arrival ended up with two encounter tabs.
+    return this.registerPatient({
       firstName: booking.firstName,
       middleName: booking.middleName,
       lastName: booking.lastName,
@@ -1455,7 +1550,14 @@ class FatClinicDatabase {
       emergencyContact: booking.phone,
       allergies: [],
       alerts: [`Pre-registered online (${booking.patientCode})`]
-    }, officerUser);
+    }, officerUser, { createInitialVisit: false });
+  }
+
+  public convertBookingToPatient(bookingIdOrCode: string, officerUser: User): { patient: Patient; visit: Visit } {
+    const booking = this.onlineBookings.find(b => b.id === bookingIdOrCode || b.patientCode.toUpperCase() === bookingIdOrCode.trim().toUpperCase());
+    if (!booking) throw new Error('Online booking record not found');
+
+    const patient = this.patientFromBooking(booking, officerUser);
 
     const visit = this.createVisit({
       patientId: patient.id,
@@ -1472,6 +1574,45 @@ class FatClinicDatabase {
 
     this.notify();
     return { patient, visit };
+  }
+
+  /**
+   * Check in an online pre-registration by code AND start its priced visit in
+   * one step. The selected visit type is raised on the new visit's invoice.
+   */
+  public registerBookingAndStartVisit(
+    bookingIdOrCode: string,
+    visitTypeServiceId: string,
+    officerUser: User,
+    options: { visitDate?: string; reasonForVisit?: string } = {}
+  ): { patient: Patient; visit: Visit; invoice: Invoice } {
+    const booking = this.onlineBookings.find(b => b.id === bookingIdOrCode || b.patientCode.toUpperCase() === bookingIdOrCode.trim().toUpperCase());
+    if (!booking) throw new Error('Online booking record not found');
+
+    // Fail on the permissions/price before creating a patient, so a rejected
+    // check-in leaves no half-registered person behind.
+    const service = this.getVisitTypeById(visitTypeServiceId);
+    if (!service || !service.active) {
+      throw new Error('Choose an active visit type from the synced price catalogue.');
+    }
+    if (!this.canCreateVisit(officerUser)) {
+      throw new Error('Starting a visit requires the "Create visit / encounter tabs" permission.');
+    }
+    if (!this.canAddBill(officerUser)) {
+      throw new Error('This visit type carries a fee, so it also requires the "Add bill items" permission.');
+    }
+
+    const patient = this.patientFromBooking(booking, officerUser);
+    const { visit, invoice } = this.startVisitForPatient(patient.id, service.id, officerUser, {
+      visitDate: options.visitDate,
+      reasonForVisit: options.reasonForVisit || booking.reasonForAppointment,
+    });
+
+    this.onlineBookings = this.onlineBookings.map(b => b.id === booking.id ? { ...b, status: 'Completed' } : b);
+    saveStorage(STORAGE_KEYS.ONLINE_BOOKINGS, this.onlineBookings);
+
+    this.notify();
+    return { patient, visit, invoice };
   }
 
   // --- Lab Stock Management ---
@@ -2085,8 +2226,23 @@ class FatClinicDatabase {
 
   // --- Service Prices CRUD ---
   public addServicePrice(item: Omit<ServicePriceItem, 'id'>, user: User): ServicePriceItem {
-    const id = `SVC-${String(this.services.length + 1).padStart(3, '0')}`;
-    const newItem: ServicePriceItem = { ...item, id };
+    // The old `services.length + 1` collided after a delete and could also hand
+    // a visit type an SVC id that the New Visit screen does not read. Pick the
+    // first free sequence in the right namespace instead.
+    const prefix = item.isVisitType ? 'VT' : 'SVC';
+    let sequence = this.services.filter(s => s.id.startsWith(`${prefix}-`)).length + 1;
+    let id = `${prefix}-${String(sequence).padStart(3, '0')}`;
+    while (this.services.some(s => s.id === id)) {
+      sequence += 1;
+      id = `${prefix}-${String(sequence).padStart(3, '0')}`;
+    }
+
+    const newItem: ServicePriceItem = {
+      ...item,
+      effectiveDate: item.effectiveDate || new Date().toISOString().split('T')[0],
+      isVisitType: item.isVisitType === true,
+      id,
+    };
     this.services = [...this.services, newItem];
     saveStorage(STORAGE_KEYS.SERVICES, this.services);
     this.log({
@@ -2095,10 +2251,38 @@ class FatClinicDatabase {
       userRole: user.role,
       action: 'ADD_SERVICE_PRICE',
       category: 'ADMIN',
-      details: `Added service price: ${newItem.name} (${newItem.category}) - ${this.settings.currency}${newItem.price}.`
+      details: `Added ${newItem.isVisitType ? 'visit type' : 'service price'}: ${newItem.name} (${newItem.category}) - ${this.settings.currency}${newItem.price}.`
     });
     this.notify();
     return newItem;
+  }
+
+  /**
+   * Edit the editable fields of a catalogue row, not just its price. Visit
+   * types need a rename / activate / deactivate path because their names are
+   * the labels the front desk reads, and the price matrix is where the
+   * administrator owns them.
+   */
+  public updateServiceItem(
+    serviceId: string,
+    updates: Partial<Pick<ServicePriceItem, 'name' | 'category' | 'price' | 'active' | 'effectiveDate' | 'isVisitType'>>,
+    user: User
+  ): void {
+    if (updates.price !== undefined && updates.price < 0) {
+      throw new Error('A price cannot be negative.');
+    }
+    this.services = this.services.map(s => s.id === serviceId ? { ...s, ...updates, id: s.id } : s);
+    saveStorage(STORAGE_KEYS.SERVICES, this.services);
+    const svc = this.services.find(s => s.id === serviceId);
+    this.log({
+      userId: user.id,
+      userName: user.name,
+      userRole: user.role,
+      action: 'UPDATE_SERVICE_PRICE',
+      category: 'ADMIN',
+      details: `Updated ${svc?.isVisitType ? 'visit type' : 'service'} ${svc?.name || serviceId} to ${this.settings.currency}${(svc?.price ?? 0).toLocaleString()} (${svc?.active ? 'active' : 'inactive'}).`
+    });
+    this.notify();
   }
 
   public deleteServicePrice(id: string, user: User): void {

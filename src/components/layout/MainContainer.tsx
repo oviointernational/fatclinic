@@ -17,6 +17,7 @@ import { AIAssistantModal } from '../ai/AIAssistantModal';
 import { AdminDashboard } from '../admin/AdminDashboard';
 import { OnlineBookingsLookup } from '../frontdesk/OnlineBookingsLookup';
 import { FrontDeskCashier } from '../frontdesk/FrontDeskCashier';
+import { FrontDeskNewVisit } from '../frontdesk/FrontDeskNewVisit';
 import { LabOverview } from '../laboratory/LabOverview';
 import { LabStockManagement } from '../laboratory/LabStockManagement';
 import { LabTestInventory } from '../laboratory/LabTestInventory';
@@ -233,6 +234,13 @@ const renderContent = () => {
         );
 
       case 'patients':
+        if (activeSubNav === 'new_visit') {
+          return (
+            <FrontDeskNewVisit
+              onOpenProfile={onOpenPatientProfile}
+            />
+          );
+        }
         if (activeSubNav === 'online_bookings') return <OnlineBookingsLookup onOpenProfile={onOpenPatientProfile} />;
         if (activeSubNav === 'pay_bills') return <FrontDeskCashier onOpenTimeline={(p) => onOpenVisitTabs(p)} onOpenProfile={onOpenPatientProfile} />;
         // Central Billing lives under Front Desk: same synchronized invoice store as the Cashier
