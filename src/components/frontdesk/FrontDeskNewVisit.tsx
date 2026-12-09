@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { db } from '../../services/db';
 import { useCurrentUser } from '../../context/AuthContext';
 import { useAccess } from '../../hooks/useAccess';
@@ -20,6 +20,10 @@ import {
 } from 'lucide-react';
 
 interface FrontDeskNewVisitProps {
+  /** Carried in when another screen asks to start a visit for this patient. */
+  initialPatientId?: string;
+  /** Carried in when Online Bookings hands a pending code to this screen. */
+  initialBookingId?: string;
   onOpenProfile?: (patient: Patient) => void;
 }
 
@@ -35,6 +39,8 @@ function visitGroup(name: string): (typeof VISIT_GROUPS)[number] {
 }
 
 export const FrontDeskNewVisit: React.FC<FrontDeskNewVisitProps> = ({
+  initialPatientId,
+  initialBookingId,
   onOpenProfile,
 }) => {
   const currentUser = useCurrentUser();
@@ -62,6 +68,33 @@ export const FrontDeskNewVisit: React.FC<FrontDeskNewVisitProps> = ({
 
   const visitTypes = db.getVisitTypes();
   const chosenType = visitTypes.find(t => t.id === selectedTypeId) || null;
+
+  // The timeline, Nursing and the directory can hand a patient to this screen.
+  // Online Bookings hands over a pending code instead. Either way the person is
+  // already selected, so the next action is the priced visit rather than a
+  // second search.
+  useEffect(() => {
+    const booking = initialBookingId
+      ? db.getOnlineBookings().find(b => b.id === initialBookingId && b.status === 'Pending Arrival')
+      : null;
+    if (booking) {
+      setSelectedBooking(booking);
+      setSelectedPatient(null);
+      setQuery(booking.patientCode);
+      setError(null);
+      setResult(null);
+      setSelectedTypeId(prev => prev || db.getVisitTypes()[0]?.id || '');
+      return;
+    }
+    if (!initialPatientId) return;
+    const patient = db.getPatientById(initialPatientId);
+    if (!patient) return;
+    setSelectedPatient(patient);
+    setSelectedBooking(null);
+    setError(null);
+    setResult(null);
+    setSelectedTypeId(prev => prev || db.getVisitTypes()[0]?.id || '');
+  }, [initialPatientId, initialBookingId]);
 
   const filteredTypes = useMemo(() => {
     const q = typeSearch.trim().toLowerCase();

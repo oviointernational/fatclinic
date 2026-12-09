@@ -1553,29 +1553,6 @@ class FatClinicDatabase {
     }, officerUser, { createInitialVisit: false });
   }
 
-  public convertBookingToPatient(bookingIdOrCode: string, officerUser: User): { patient: Patient; visit: Visit } {
-    const booking = this.onlineBookings.find(b => b.id === bookingIdOrCode || b.patientCode.toUpperCase() === bookingIdOrCode.trim().toUpperCase());
-    if (!booking) throw new Error('Online booking record not found');
-
-    const patient = this.patientFromBooking(booking, officerUser);
-
-    const visit = this.createVisit({
-      patientId: patient.id,
-      visitDate: new Date().toISOString().split('T')[0],
-      visitTime: new Date().toTimeString().slice(0, 5),
-      visitType: 'New Visit',
-      status: 'Awaiting Vitals',
-      reasonForVisit: booking.reasonForAppointment
-    }, officerUser);
-
-    // Update booking status
-    this.onlineBookings = this.onlineBookings.map(b => b.id === booking.id ? { ...b, status: 'Completed' } : b);
-    saveStorage(STORAGE_KEYS.ONLINE_BOOKINGS, this.onlineBookings);
-
-    this.notify();
-    return { patient, visit };
-  }
-
   /**
    * Check in an online pre-registration by code AND start its priced visit in
    * one step. The selected visit type is raised on the new visit's invoice.

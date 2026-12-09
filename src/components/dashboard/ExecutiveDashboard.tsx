@@ -14,7 +14,8 @@ import {
   Receipt,
   Clock,
   ArrowUpRight,
-  CheckCircle2
+  CheckCircle2,
+  CalendarDays
 } from 'lucide-react';
 import { ClinicalDashboard } from '../clinical/ClinicalDashboard';
 import { useAccess } from '../../hooks/useAccess';
@@ -67,6 +68,26 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({
   const todayVisits = visits.filter(v => v.visitDate === today);
   const completedToday = todayVisits.filter(v =>
     ['Completed', 'Discharged', 'Treated'].includes(v.status)).length;
+  const activeVisits = visits.filter(v => !['Completed', 'Discharged', 'Treated'].includes(v.status));
+
+  const visitStamp = (visit: Visit) => {
+    const stamp = new Date(`${visit.visitDate}T${visit.visitTime || '00:00'}`).getTime();
+    return Number.isFinite(stamp) ? stamp : 0;
+  };
+  const recentVisits = [...visits].sort((a, b) => visitStamp(b) - visitStamp(a));
+  const activeVisitIds = new Set(activeVisits.map(v => v.id));
+  const visitQueue = [
+    ...activeVisits.sort((a, b) => visitStamp(a) - visitStamp(b)),
+    ...recentVisits.filter(v => !activeVisitIds.has(v.id)),
+  ].slice(0, 5);
+
+  const todayTypeCounts = Object.entries(
+    todayVisits.reduce<Record<string, number>>((counts, visit) => {
+      const type = visit.visitTypeName || visit.visitType;
+      counts[type] = (counts[type] || 0) + 1;
+      return counts;
+    }, {})
+  ).sort((a, b) => b[1] - a[1]);
 
   // Department stats
   const docAwait = todayVisits.filter(v => ['With Doctor', 'Awaiting Physician'].includes(v.status)).length;
@@ -96,7 +117,7 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({
   return (
     <div className="h-full flex flex-col select-text overflow-y-auto p-6 space-y-6">
       {/* KPI Stats Grid */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 animate-in fade-in duration-150">
+      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-5 gap-4 animate-in fade-in duration-150">
         {/* Total Patients */}
         <div 
           onClick={onNavigatePatients}
@@ -114,6 +135,31 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({
           <div className="flex items-center space-x-1 text-[11px] text-emerald-600 mt-1 font-semibold">
             <ArrowUpRight className="w-3.5 h-3.5" />
             <span>Active clinical registry</span>
+          </div>
+        </div>
+
+        {/* Visits. The overview used to count patients and queues but never the
+            encounters themselves, so "how busy was today?" meant opening a
+            different screen. */}
+        <div
+          onClick={onNavigatePatients}
+          className="p-4 rounded-2xl bg-white dark:bg-dark-card border border-light-border dark:border-dark-border shadow-sm hover:border-emerald-500/50 cursor-pointer transition-all"
+        >
+          <div className="flex items-center justify-between">
+            <span className="text-[10px] font-extrabold uppercase tracking-wider text-slate-400">Visits</span>
+            <div className="w-8 h-8 rounded-xl bg-indigo-100 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-400 flex items-center justify-center">
+              <CalendarDays className="w-4 h-4" />
+            </div>
+          </div>
+          <div className="text-2xl font-extrabold text-slate-900 dark:text-white mt-1">
+            {todayVisits.length}
+          </div>
+          <div className="flex items-center space-x-1 text-[11px] text-slate-500 dark:text-slate-400 mt-1 font-semibold">
+            <span>Today</span>
+            <span className="text-slate-300">·</span>
+            <span>{activeVisits.length} active</span>
+            <span className="text-slate-300">·</span>
+            <span>{visits.length} total</span>
           </div>
         </div>
 
@@ -414,20 +460,25 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({
             <div className="flex items-center space-x-2">
               <Clock className="w-4 h-4 text-emerald-500" />
               <h3 className="text-xs font-extrabold uppercase tracking-wider text-slate-800 dark:text-white">
-                Live Patient Visits Queue ({visits.length})
+                Active &amp; Recent Visits ({visits.length})
               </h3>
             </div>
             <button
               onClick={onNavigatePatients}
               className="text-xs font-bold text-emerald-600 hover:text-emerald-700"
             >
-              View All Patients →
+              Open Directory →
             </button>
           </div>
 
           <div className="space-y-2.5">
-            {visits.slice(0, 4).map(v => {
+            {visitQueue.length === 0 ? (
+              <div className="py-8 text-center text-xs text-slate-400">
+                No visits recorded yet.
+              </div>
+            ) : visitQueue.map(v => {
               const p = db.getPatientById(v.patientId);
+              const isActive = !['Completed', 'Discharged', 'Treated'].includes(v.status);
 
               return (
                 <div
@@ -444,13 +495,19 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({
                         {p?.firstName} {p?.lastName}
                       </div>
                       <div className="text-[10px] text-slate-400">
-                        {v.patientId} • Encounter: {v.visitDate} ({v.visitTypeName || v.visitType})
+                        {v.patientId} - {v.visitDate === today ? 'Today' : v.visitDate} {v.visitTime} ({v.visitTypeName || v.visitType})
                       </div>
                     </div>
                   </div>
 
-                  <span className={`text-[10px] font-bold px-2.5 py-0.5 rounded-full ${
-                    ['Completed', 'Discharged', 'Treated'].includes(v.status) ? 'bg-emerald-100 text-emerald-700' : 'bg-amber-100 text-amber-700'
+                  <span className={`text-[10px] font-bold px-2.5 py-0.5 rounded-full flex-shrink-0 ${
+                    !isActive
+                      ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
+                      : ['With Doctor', 'Awaiting Physician', 'In Consultation'].includes(v.status)
+                        ? 'bg-rose-100 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300'
+                        : ['Awaiting Vitals', 'With Nurse'].includes(v.status)
+                          ? 'bg-teal-100 text-teal-700 dark:bg-teal-950/60 dark:text-teal-300'
+                          : 'bg-amber-100 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300'
                   }`}>
                     {v.status}
                   </span>
@@ -458,6 +515,24 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({
               );
             })}
           </div>
+
+          {todayTypeCounts.length > 0 && (
+            <div className="pt-3 border-t border-light-border dark:border-dark-border">
+              <div className="text-[10px] font-extrabold uppercase tracking-wider text-slate-400 mb-1.5">
+                Today's visit types
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {todayTypeCounts.map(([type, count]) => (
+                  <span
+                    key={type}
+                    className="text-[10px] font-bold px-2 py-0.5 rounded-lg bg-indigo-50 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-900"
+                  >
+                    {type}: {count}
+                  </span>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
 
         {/* 4 Pathology Field Workload Summary */}

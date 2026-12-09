@@ -1,6 +1,5 @@
 import React, { useState } from 'react';
 import { db } from '../../services/db';
-import { useCurrentUser } from '../../context/AuthContext';
 import { useSyncDb } from '../../hooks/useSyncDb';
 import { OnlineBooking, Patient } from '../../types';
 import {
@@ -13,19 +12,22 @@ import {
 } from 'lucide-react';
 
 interface OnlineBookingsLookupProps {
-  onPatientRegistered?: (patient: Patient) => void;
+  /**
+   * Send the booking to the one priced Patient Register flow. Check-in must
+   * choose a visit type and raise its fee, so this screen does not create a
+   * patient visit of its own.
+   */
+  onCheckIn?: (booking: OnlineBooking) => void;
   onOpenProfile?: (patient: Patient) => void;
 }
 
 export const OnlineBookingsLookup: React.FC<OnlineBookingsLookupProps> = ({
-  onPatientRegistered,
+  onCheckIn,
   onOpenProfile
 }) => {
-  const currentUser = useCurrentUser();
   useSyncDb();
   const [codeQuery, setCodeQuery] = useState('');
   const [selectedBooking, setSelectedBooking] = useState<OnlineBooking | null>(null);
-  const [successMessage, setSuccessMessage] = useState<string | null>(null);
 
   const [dialogPatient, setDialogPatient] = useState<Patient | null>(null);
 
@@ -53,18 +55,13 @@ export const OnlineBookingsLookup: React.FC<OnlineBookingsLookupProps> = ({
     }
   };
 
-  const handleFinalizeRegistration = (booking: OnlineBooking) => {
-    try {
-      const { patient, visit } = db.convertBookingToPatient(booking.id, currentUser);
-      setSuccessMessage(`Patient successfully enrolled! Hospital No: ${patient.id}. Visit started.`);
-      setSelectedBooking(null);
-      setTimeout(() => {
-        setSuccessMessage(null);
-        if (onPatientRegistered) onPatientRegistered(patient);
-      }, 1500);
-    } catch (err: any) {
-      alert(`Error finalizing registration: ${err.message}`);
+  const handleCheckIn = (booking: OnlineBooking) => {
+    if (!onCheckIn) {
+      alert('Open Patient Register → New Visit to check this booking in with a priced visit type.');
+      return;
     }
+    setSelectedBooking(null);
+    onCheckIn(booking);
   };
 
   const openBookingDialog = (b: OnlineBooking) => {
@@ -107,13 +104,6 @@ export const OnlineBookingsLookup: React.FC<OnlineBookingsLookupProps> = ({
         </form>
       </div>
 
-      {successMessage && (
-        <div className="p-3.5 rounded-2xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-300 dark:border-emerald-800 text-emerald-800 dark:text-emerald-200 text-xs font-bold flex items-center space-x-2 animate-in fade-in">
-          <CheckCircle2 className="w-4 h-4 text-emerald-600 flex-shrink-0" />
-          <span>{successMessage}</span>
-        </div>
-      )}
-
       {/* Selected Booking — dialog view (click any patient opens dialog) */}
       {selectedBooking && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
@@ -147,11 +137,11 @@ export const OnlineBookingsLookup: React.FC<OnlineBookingsLookupProps> = ({
               </button>
               {selectedBooking.status === 'Pending Arrival' && (
                 <button
-                  onClick={() => handleFinalizeRegistration(selectedBooking)}
+                  onClick={() => handleCheckIn(selectedBooking)}
                   className="flex items-center space-x-1.5 px-4 py-2 rounded-xl text-xs font-extrabold bg-emerald-600 hover:bg-emerald-700 text-white shadow-md transition-all"
                 >
                   <UserCheck className="w-4 h-4" />
-                  <span>Complete Registration & Start Visit</span>
+                  <span>Check In &amp; Choose Visit</span>
                 </button>
               )}
             </div>
@@ -252,7 +242,7 @@ export const OnlineBookingsLookup: React.FC<OnlineBookingsLookupProps> = ({
                           <button
                             onClick={(e) => {
                               e.stopPropagation();
-                              handleFinalizeRegistration(b);
+                              handleCheckIn(b);
                             }}
                             className="px-3 py-1 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm transition-all"
                           >

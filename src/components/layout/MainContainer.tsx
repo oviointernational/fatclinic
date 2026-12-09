@@ -1,7 +1,7 @@
 import React from 'react';
 import { MainNavId } from './Sidebar1';
 import { SubNavId } from './Sidebar2';
-import { Patient, Visit } from '../../types';
+import { OnlineBooking, Patient, Visit } from '../../types';
 import { ExecutiveDashboard } from '../dashboard/ExecutiveDashboard';
 import { PatientList } from '../patients/PatientList';
 import { VisitTabsView } from '../patients/VisitTabsView';
@@ -41,7 +41,6 @@ interface MainContainerProps {
   onBackFromVisitTabs: () => void;
   isViewingVisitTabs: boolean;
   onOpenAuditLog: (patientId?: string, patientName?: string) => void;
-  onOpenRegistration: () => void;
   onNavigate: (nav: MainNavId, subNav: SubNavId) => void;
   isWideMode?: boolean;
   onToggleWideMode?: () => void;
@@ -58,7 +57,6 @@ export const MainContainer: React.FC<MainContainerProps> = ({
   onOpenVisitTabs,
   onBackFromVisitTabs,
   onOpenAuditLog,
-  onOpenRegistration,
   isViewingVisitTabs,
   onNavigate,
   isWideMode = false,
@@ -67,6 +65,26 @@ export const MainContainer: React.FC<MainContainerProps> = ({
   const access = useAccess();
   // NOTE: no auto-selected patient — Physician/Nurse queue views show the
   // filtered patient list first; details open only after a patient is clicked.
+
+  // Every "start another visit" action in the app lands on the same priced
+  // Patient Register screen, carrying the patient with it. There used to be a
+  // second, unpriced visit form in the timeline and another in Nursing; both
+  // could create an encounter that never reached billing.
+  // A pending online booking handed over from Online Bookings is carried into
+  // the same screen; starting a visit for a known patient clears it so the two
+  // carry-ins never compete.
+  const [pendingBookingId, setPendingBookingId] = React.useState<string | undefined>(undefined);
+
+  const startNewVisitFor = (patient: Patient) => {
+    setPendingBookingId(undefined);
+    onSelectPatient(patient);
+    onNavigate('patients', 'register_patient');
+  };
+
+  const checkInBooking = (booking: OnlineBooking) => {
+    setPendingBookingId(booking.id);
+    onNavigate('patients', 'register_patient');
+  };
 
   // Preset clinical-dashboard filter when jumping from Executive Overview.
   const [dashPreset, setDashPreset] = React.useState<{ group: string | null; ward: string | null } | null>(null);
@@ -124,6 +142,7 @@ export const MainContainer: React.FC<MainContainerProps> = ({
           <VisitTabsView
             patient={selectedPatient}
             onBack={onBackFromVisitTabs}
+            onStartNewVisit={startNewVisitFor}
             onOpenConsultation={(v) => {
               if (onSelectVisit) onSelectVisit(v);
               onNavigate('clinical', 'consultations');
@@ -234,30 +253,26 @@ const renderContent = () => {
         );
 
       case 'patients':
-        if (activeSubNav === 'new_visit') {
+        // Registration and New Visit are one destination now. The patient (if
+        // one was picked on another screen) is carried in, so reception does
+        // not have to search for somebody already on screen.
+        if (activeSubNav === 'register_patient' || activeSubNav === 'new_visit') {
           return (
             <FrontDeskNewVisit
+              key={pendingBookingId || selectedPatient?.id || 'register'}
+              initialPatientId={pendingBookingId ? undefined : selectedPatient?.id}
+              initialBookingId={pendingBookingId}
               onOpenProfile={onOpenPatientProfile}
             />
           );
         }
-        if (activeSubNav === 'online_bookings') return <OnlineBookingsLookup onOpenProfile={onOpenPatientProfile} />;
+        if (activeSubNav === 'online_bookings') return <OnlineBookingsLookup onCheckIn={checkInBooking} onOpenProfile={onOpenPatientProfile} />;
         if (activeSubNav === 'pay_bills') return <FrontDeskCashier onOpenTimeline={(p) => onOpenVisitTabs(p)} onOpenProfile={onOpenPatientProfile} />;
         // Central Billing lives under Front Desk: same synchronized invoice store as the Cashier
         if (activeSubNav === 'central_billing') return <CentralBilling initialTab="invoices" />;
         if (activeSubNav === 'price_schedule') return <CentralBilling initialTab="pricing" />;
         // Front Desk Billing removed — universal sitewide billing lives in Pay Bill / Cashier
         if ((activeSubNav as string) === 'front_desk_billing') return <FrontDeskCashier onOpenTimeline={(p) => onOpenVisitTabs(p)} onOpenProfile={onOpenPatientProfile} />;
-        if ((activeSubNav as string) === 'register_patient') {
-          return (
-            <PatientList
-              onSelectProfile={onOpenPatientProfile}
-              onSelectVisitTabs={onOpenVisitTabs}
-              onOpenAuditLog={onOpenAuditLog}
-              onOpenRegistration={onOpenRegistration}
-            />
-          );
-        }
         if (activeSubNav === 'patient_timeline') {
           if (!selectedPatient) {
             return (
@@ -278,6 +293,7 @@ const renderContent = () => {
             <VisitTabsView
               patient={selectedPatient}
               onBack={() => onNavigate('patients', 'all_patients')}
+              onStartNewVisit={startNewVisitFor}
               onOpenConsultation={(v) => {
                 if (onSelectVisit) onSelectVisit(v);
                 onNavigate('clinical', 'consultations');
@@ -294,7 +310,7 @@ const renderContent = () => {
             onSelectProfile={onOpenPatientProfile}
             onSelectVisitTabs={onOpenVisitTabs}
             onOpenAuditLog={onOpenAuditLog}
-            onOpenRegistration={onOpenRegistration}
+            onStartRegistration={() => { setPendingBookingId(undefined); onNavigate('patients', 'register_patient'); }}
           />
         );
 
@@ -332,6 +348,7 @@ const renderContent = () => {
               onSelectPatient={onSelectPatient}
               onSelectVisit={(v) => onSelectVisit && onSelectVisit(v)}
               onOpenProfile={onOpenPatientProfile}
+              onStartNewVisit={startNewVisitFor}
               activeSubNav={activeSubNav}
             />
           );

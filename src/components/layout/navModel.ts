@@ -303,11 +303,12 @@ export const SUB_NAV: Record<MainNavId, SubNavGroup> = {
     title: 'Front Desk Operations',
     items: [
       { id: 'all_patients', label: 'Patient Directory & Queue', icon: 'Users', anyOf: ['PATIENTS.VIEW'] },
-      { id: 'register_patient', label: 'Register Patient', icon: 'UserPlus', anyOf: ['PATIENTS.REGISTER'] },
-      // The visit-type list lives here, not in Patient Directory: reception
-      // chooses a priced visit type, starts the encounter and the fee lands on
-      // the visit invoice in one action.
-      { id: 'new_visit', label: 'Patient Register → New Visit', icon: 'CalendarPlus', anyOf: ['PATIENTS.CREATE_VISIT'], badge: 'Priced' },
+      // One door for registration and starting an encounter. It used to be two
+      // rows ("Register Patient" and "New Visit"), which meant reception could
+      // register someone and then discover the arrival still had no priced
+      // visit. Choosing this row registers the patient inline, picks the
+      // visit type, starts the encounter and bills its fee together.
+      { id: 'register_patient', label: 'Patient Register → New Visit', icon: 'CalendarPlus', anyOf: ['PATIENTS.REGISTER', 'PATIENTS.CREATE_VISIT'], badge: 'Priced' },
       { id: 'online_bookings', label: 'Online Bookings & Code', icon: 'Globe', anyOf: ['PATIENTS.BOOKINGS'], badge: 'New' },
       { id: 'patient_timeline', label: 'Patient Timeline', icon: 'Clock', anyOf: ['PATIENTS.VIEW'] },
       // Money from here down. A doctor holds PATIENTS.VIEW and BILLING.INVOICES,

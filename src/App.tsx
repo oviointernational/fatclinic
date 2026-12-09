@@ -9,9 +9,7 @@ import { PasswordResetModal } from './components/common/PasswordResetModal';
 import { AccountModal } from './components/common/AccountModal';
 import { AuditLogModal } from './components/common/AuditLogModal';
 import { PatientProfileDialog } from './components/patients/PatientProfileDialog';
-import { PatientRegistration } from './components/patients/PatientRegistration';
 import { Patient, Visit } from './types';
-import { db } from './services/db';
 import { hasResetLink } from './services/passwordReset';
 import { useAuth } from './context/AuthContext';
 import { useAccess } from './hooks/useAccess';
@@ -24,13 +22,12 @@ export const App: React.FC = () => {
   const [isWideMode, setIsWideMode] = useState<boolean>(false);
 
   // Patient Selection & Modal States
-  const [selectedPatient, setSelectedPatient] = useState<Patient | null>(() => db.getPatients()[0] || null);
+  const [selectedPatient, setSelectedPatient] = useState<Patient | null>(null);
   const [selectedVisit, setSelectedVisit] = useState<Visit | null>(null);
 
   const [isViewingVisitTabs, setIsViewingVisitTabs] = useState<boolean>(false);
   const [profileModalPatient, setProfileModalPatient] = useState<Patient | null>(null);
   const [isAuthModalOpen, setIsAuthModalOpen] = useState<boolean>(false);
-  const [isRegistrationOpen, setIsRegistrationOpen] = useState<boolean>(false);
   const [isPasswordResetOpen, setIsPasswordResetOpen] = useState<boolean>(false);
 
   // Mobile navigation drawer. False means the menu and submenu are off screen and
@@ -325,7 +322,6 @@ export const App: React.FC = () => {
           onBackFromVisitTabs={() => setIsViewingVisitTabs(false)}
           isViewingVisitTabs={isViewingVisitTabs}
           onOpenAuditLog={handleOpenAuditLog}
-          onOpenRegistration={() => setIsRegistrationOpen(true)}
           onNavigate={(nav, sub) => goTo(nav, sub)}
           isWideMode={isWideMode}
           onToggleWideMode={() => setIsWideMode(prev => !prev)}
@@ -363,16 +359,6 @@ export const App: React.FC = () => {
         onOpenVisitTabs={(p) => {
           setProfileModalPatient(null);
           handleOpenVisitTabs(p);
-        }}
-      />
-
-      {/* Front Desk Patient Registration Modal */}
-      <PatientRegistration
-        isOpen={isRegistrationOpen}
-        onClose={() => setIsRegistrationOpen(false)}
-        onSuccess={(newPatient) => {
-          setSelectedPatient(newPatient);
-          handleOpenPatientProfile(newPatient);
         }}
       />
 
