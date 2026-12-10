@@ -51,6 +51,7 @@
  */
 import type { Visit } from '../types';
 import { withinWindow, type DateWindow } from './dateRange';
+import { isFrontDeskConfirmed, TERMINAL_VISIT_STATUSES } from './consultationAccess';
 
 export interface ClinicalFlowGroup {
   id: string;
@@ -101,6 +102,11 @@ export function visitInGroup(
   ward?: string | null,
 ): boolean {
   if (!group.statuses.includes(visit.status)) return false;
+  // A visit Front Desk has not confirmed is in no clinical queue, whatever
+  // its status says — it cannot be triaged, attended or worked until
+  // Patient Register → New Visit signs the patient in. Closed visits are
+  // the exception: they are history, counted as history.
+  if (!isFrontDeskConfirmed(visit) && !TERMINAL_VISIT_STATUSES.includes(visit.status)) return false;
   // Ward narrowing applies only to the census: 'With Doctor' has no ward, so
   // applying it there would hide every doctor-queue patient.
   if (group.id === WARD_CENSUS_GROUP_ID && ward && visit.ward !== ward) return false;

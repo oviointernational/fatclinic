@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import { ClinicalDashboard } from '../clinical/ClinicalDashboard';
 import { useAccess } from '../../hooks/useAccess';
+import { isFrontDeskConfirmed } from '../../services/consultationAccess';
 
 interface ExecutiveDashboardProps {
   onNavigatePatients: () => void;
@@ -61,20 +62,24 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({
   // Metrics
   const totalRevenue = invoices.reduce((sum, inv) => sum + inv.paidAmount, 0);
   const outstanding = invoices.reduce((sum, inv) => sum + inv.balance, 0);
-  const pendingVisits = visits.filter(v => !['Completed', 'Discharged', 'Treated'].includes(v.status));
+  const pendingVisits = visits.filter(v => !['Completed', 'Discharged', 'Treated'].includes(v.status) && isFrontDeskConfirmed(v));
   const pendingLabs = labRequests.flatMap(r => r.tests).filter(t => t.status !== 'Released');
 
   const today = new Date().toISOString().split('T')[0];
   const todayVisits = visits.filter(v => v.visitDate === today);
   const completedToday = todayVisits.filter(v =>
     ['Completed', 'Discharged', 'Treated'].includes(v.status)).length;
-  const activeVisits = visits.filter(v => !['Completed', 'Discharged', 'Treated'].includes(v.status));
+  // "Active" means attendable: Front Desk-confirmed and not finished. A
+  // scheduled visit awaiting its Front Desk sign-in is on paper only.
+  const activeVisits = visits.filter(v => !['Completed', 'Discharged', 'Treated'].includes(v.status) && isFrontDeskConfirmed(v));
 
   const visitStamp = (visit: Visit) => {
     const stamp = new Date(`${visit.visitDate}T${visit.visitTime || '00:00'}`).getTime();
     return Number.isFinite(stamp) ? stamp : 0;
   };
-  const recentVisits = [...visits].sort((a, b) => visitStamp(b) - visitStamp(a));
+  const recentVisits = [...visits]
+    .filter(v => isFrontDeskConfirmed(v) || ['Completed', 'Discharged', 'Treated'].includes(v.status))
+    .sort((a, b) => visitStamp(b) - visitStamp(a));
   const activeVisitIds = new Set(activeVisits.map(v => v.id));
   const visitQueue = [
     ...activeVisits.sort((a, b) => visitStamp(a) - visitStamp(b)),
@@ -90,9 +95,9 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({
   ).sort((a, b) => b[1] - a[1]);
 
   // Department stats
-  const docAwait = todayVisits.filter(v => ['With Doctor', 'Awaiting Physician'].includes(v.status)).length;
-  const docCons = todayVisits.filter(v => v.status === 'In Consultation').length;
-  const nurseAwait = todayVisits.filter(v => ['Awaiting Vitals', 'With Nurse'].includes(v.status)).length;
+  const docAwait = todayVisits.filter(v => isFrontDeskConfirmed(v) && ['With Doctor', 'Awaiting Physician'].includes(v.status)).length;
+  const docCons = todayVisits.filter(v => isFrontDeskConfirmed(v) && v.status === 'In Consultation').length;
+  const nurseAwait = todayVisits.filter(v => isFrontDeskConfirmed(v) && ['Awaiting Vitals', 'With Nurse'].includes(v.status)).length;
   const vitalsToday = db.getVitals().filter(vt => (vt.recordedAt || '').slice(0, 10) === today).length;
 
   const allTests = labRequests.flatMap(r => r.tests);

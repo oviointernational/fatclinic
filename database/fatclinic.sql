@@ -250,6 +250,13 @@ CREATE TABLE IF NOT EXISTS visits (
   -- 'New patient registration - Medical'. `visit_type` remains the clinical
   -- classification every workflow understands.
   visit_type_name        TEXT,
+  -- Front Desk sign-in stamp, set only at Patient Register → New Visit (or
+  -- when Front Desk confirms a scheduled/registered visit in place). NULL
+  -- means the visit exists on paper — a doctor-scheduled follow-up, or a
+  -- legacy initial-registration visit — but has not been confirmed, and no
+  -- clinical stage may attend to it until it is stamped.
+  front_desk_confirmed_at TIMESTAMPTZ,
+  front_desk_confirmed_by TEXT,
   status                 TEXT NOT NULL CHECK (status IN (
                            'Awaiting Vitals','With Nurse','Awaiting Physician','With Doctor',
                            'In Consultation','Awaiting Lab','Awaiting Pharmacy','Awaiting Payment',
@@ -273,6 +280,8 @@ CREATE TABLE IF NOT EXISTS visits (
 -- the visit-type label is added explicitly. It is nullable, which keeps every
 -- historical visit valid.
 ALTER TABLE public.visits ADD COLUMN IF NOT EXISTS visit_type_name TEXT;
+ALTER TABLE public.visits ADD COLUMN IF NOT EXISTS front_desk_confirmed_at TIMESTAMPTZ;
+ALTER TABLE public.visits ADD COLUMN IF NOT EXISTS front_desk_confirmed_by TEXT;
 
 -- ----------------------------------------------------------------------------
 -- Vitals. Unit suffixes are deliberate: a naked `spo2` invites a mix-up between

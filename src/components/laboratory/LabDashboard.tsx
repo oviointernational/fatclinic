@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { ResultEntryModal } from './ResultEntryModal';
 import { labCapabilities } from '../../services/permissions';
+import { isFrontDeskConfirmed } from '../../services/consultationAccess';
 
 interface LabDashboardProps {
   initialCategory?: LabCategory;
@@ -54,7 +55,11 @@ export const LabDashboard: React.FC<LabDashboardProps> = ({
   const [activeTestOrder, setActiveTestOrder] = useState<LabTestOrder | null>(null);
   const [resultReadOnly, setResultReadOnly] = useState(false);
 
-  const labRequests = db.getLabRequests();
+  // Only Front Desk-confirmed visits' requests enter the laboratory queue.
+  const labRequests = db.getLabRequests().filter(r => {
+    const v = db.getVisitById(r.visitId);
+    return !!v && isFrontDeskConfirmed(v);
+  });
   const settings = db.getSettings();
   const customRole = currentUser.customRoleId ? db.getCustomRoleById(currentUser.customRoleId) : undefined;
   const capsFor = (category: LabCategory) => labCapabilities(currentUser, category, customRole);

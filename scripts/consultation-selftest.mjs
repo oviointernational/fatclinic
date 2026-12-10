@@ -126,6 +126,10 @@ const visit = (status, over = {}) => ({
   visitTime: over.visitTime ?? '09:00',
   visitType: 'New Visit',
   status,
+  // Fixtures below are encounters in the clinical flow, which means Front
+  // Desk confirmed them. Pass `frontDeskConfirmedAt: undefined` (and no
+  // visitTypeName) to model a visit that exists but was never signed in.
+  frontDeskConfirmedAt: '2026-09-27T08:00:00.000Z',
   ...over,
 });
 
@@ -158,6 +162,27 @@ for (const status of ['Awaiting Vitals', 'With Nurse']) {
     readOnlyReason(visit(status)),
   );
 }
+
+section('Front Desk confirmation comes before the nursing handoff');
+const unconfirmed = (status) => visit(status, { frontDeskConfirmedAt: undefined });
+check('a doctor-stage visit Front Desk has not confirmed is not writable',
+  mayDoctorWrite(unconfirmed('With Doctor')) === false);
+check('and the reason names Front Desk, not nursing',
+  /Front Desk/.test(readOnlyReason(unconfirmed('With Doctor')) ?? ''),
+  readOnlyReason(unconfirmed('With Doctor')));
+check('even an Awaiting Vitals visit explains Front Desk first',
+  /Front Desk/.test(readOnlyReason(unconfirmed('Awaiting Vitals')) ?? ''),
+  readOnlyReason(unconfirmed('Awaiting Vitals')));
+check('a legacy priced visit (visitTypeName, no stamp) counts as confirmed',
+  mayDoctorWrite(visit('With Doctor', {
+    frontDeskConfirmedAt: undefined,
+    visitTypeName: 'New patient registration - Medical',
+  })) === true);
+check('isWithDoctor is false for an unconfirmed With Doctor visit',
+  isWithDoctor([unconfirmed('With Doctor')]) === false);
+check('a closed unconfirmed visit still explains itself as closed',
+  /closed/.test(readOnlyReason(unconfirmed('Completed')) ?? ''),
+  readOnlyReason(unconfirmed('Completed')));
 
 section('a doctor may write once the patient has reached them');
 for (const status of ['With Doctor', 'Awaiting Physician', 'In Consultation']) {

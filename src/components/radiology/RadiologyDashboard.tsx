@@ -4,6 +4,7 @@ import { SectionConsumablesPanel } from '../common/SectionConsumablesPanel';
 import { db } from '../../services/db';
 import { useCurrentUser } from '../../context/AuthContext';
 import { useSyncDb } from '../../hooks/useSyncDb';
+import { isFrontDeskConfirmed } from '../../services/consultationAccess';
 import { 
   Radio, 
   Search, 
@@ -58,7 +59,10 @@ export const RadiologyDashboard: React.FC<RadiologyDashboardProps> = ({
     if (initialTab) setActiveTab(initialTab);
   }, [initialTab]);
 
-  const orders = db.getRadiologyOrders();
+  const orders = db.getRadiologyOrders().filter(o => {
+    const v = db.getVisitById(o.visitId);
+    return !!v && isFrontDeskConfirmed(v);
+  });
   const settings = db.getSettings();
   const consumables = db.getClinicalConsumables().filter(c => c.category === 'Radiology');
   const services = db.getServicePrices().filter(s => s.name.toLowerCase().includes('x-ray') || s.name.toLowerCase().includes('scan') || s.name.toLowerCase().includes('mri') || s.name.toLowerCase().includes('ultrasound'));

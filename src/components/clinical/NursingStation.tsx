@@ -4,7 +4,7 @@ import { db } from '../../services/db';
 import { useCurrentUser } from '../../context/AuthContext';
 import { useAccess } from '../../hooks/useAccess';
 import { useSyncDb } from '../../hooks/useSyncDb';
-import { isWithDoctor } from '../../services/consultationAccess';
+import { isWithDoctor, isFrontDeskConfirmed } from '../../services/consultationAccess';
 import { hasReportedValues, isFinalReport, reportedStatus } from '../../services/labResults';
 import { LabReportDialog } from '../laboratory/LabReportDialog';
 import { alertsFor, checkVitals, computeBmi, HEIGHT_MAX, HEIGHT_MIN, normaliseHeight, VITALS_LIMITS, WEIGHT_MAX, type VitalsProblem } from '../../services/vitalsLimits';
@@ -71,6 +71,7 @@ export const NursingStation: React.FC<NursingStationProps> = ({
 
   const activeVisit = patientVisits.find(v => v.id === activeVisitId) || selectedVisit || patientVisits[0] || undefined;
   const activePatient = patient;
+  const visitConfirmed = activeVisit ? isFrontDeskConfirmed(activeVisit) : false;
   const existingVitals = activeVisit && activePatient ? db.getVitals(activeVisit.id, activePatient.id)[0] : undefined;
 
   const [nursingTab, setNursingTab] = useState<NursingTab>('vitals');
@@ -129,7 +130,11 @@ export const NursingStation: React.FC<NursingStationProps> = ({
   const patientSearchResults = React.useMemo(() => {
     const today = new Date().toISOString().split('T')[0];
     const base = patientSearch.trim() ? db.searchPatients(patientSearch) : allPatients;
-    const idsFor = (pred: (v: Visit) => boolean) => new Set(db.getVisits().filter(v => v.visitDate === today && pred(v)).map(v => v.patientId));
+    // Only Front Desk-confirmed visits enter a nursing queue. An unconfirmed
+    // visit (scheduled by a doctor, or left over from registration) is not
+    // "incoming" for nursing — it does not exist for clinical purposes until
+    // Patient Register → New Visit signs the patient in.
+    const idsFor = (pred: (v: Visit) => boolean) => new Set(db.getVisits().filter(v => v.visitDate === today && isFrontDeskConfirmed(v) && pred(v)).map(v => v.patientId));
 
     if (activeSubNav === 'nursing_awaiting') {
       // Not yet sent to doctor and not treated
@@ -291,6 +296,10 @@ export const NursingStation: React.FC<NursingStationProps> = ({
   const handleSaveVitals = (e: React.FormEvent) => {
     e.preventDefault();
     if (!activeVisit || !activePatient) return;
+    if (!isFrontDeskConfirmed(activeVisit)) {
+      alert('This visit has not been confirmed at Front Desk yet. The patient must be signed in at Patient Register → New Visit before vitals can be recorded.');
+      return;
+    }
 
     // Refused here, with the reason, rather than accepted here and rejected by
     // Postgres. The vitals table carries a CHECK constraint per measurement, so a
@@ -368,7 +377,9 @@ export const NursingStation: React.FC<NursingStationProps> = ({
           )}
           <button
             onClick={handleSaveVitals}
-            className="flex items-center space-x-1 px-4 py-1.5 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm transition-all"
+            disabled={!!activeVisit && !visitConfirmed}
+            title={activeVisit && !visitConfirmed ? 'Confirm this visit at Front Desk (Patient Register → New Visit) first' : undefined}
+            className="flex items-center space-x-1 px-4 py-1.5 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm transition-all disabled:opacity-40 disabled:cursor-not-allowed"
           >
             <Save className="w-3.5 h-3.5" />
             <span>Save Vital Signs & Triage</span>
@@ -513,13 +524,13 @@ export const NursingStation: React.FC<NursingStationProps> = ({
           {canStartVisit && (
             <button type="button" onClick={() => onStartNewVisit?.(activePatient)} className="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-blue-50 text-blue-700 border border-blue-200 flex items-center space-x-1"><Calendar className="w-3 h-3" /><span>Start New Visit</span></button>
           )}
-          {activeVisit && ['Awaiting Vitals', 'With Nurse'].includes(activeVisit.status) && (
+          {activeVisit && visitConfirmed && ['Awaiting Vitals', 'With Nurse'].includes(activeVisit.status) && (
             <button type="button" onClick={() => { db.updateVisitStatus(activeVisit.id, 'With Doctor', currentUser); }} className="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-purple-600 hover:bg-purple-700 text-white flex items-center space-x-1"><Send className="w-3 h-3" /><span>Send to Doctor</span></button>
           )}
-          {activeVisit && ['Awaiting Vitals', 'With Nurse'].includes(activeVisit.status) && (
+          {activeVisit && visitConfirmed && ['Awaiting Vitals', 'With Nurse'].includes(activeVisit.status) && (
             <button type="button" onClick={() => { if (confirm('Mark this patient as Treated? They will not be sent to the doctor.')) db.updateVisitStatus(activeVisit.id, 'Treated', currentUser); }} className="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-emerald-600 hover:bg-emerald-700 text-white flex items-center space-x-1"><CheckCircle2 className="w-3 h-3" /><span>Treated</span></button>
           )}
-          {activeVisit && !['Admitted', 'Discharged', 'Completed', 'Treated'].includes(activeVisit.status) && (
+          {activeVisit && visitConfirmed && !['Admitted', 'Discharged', 'Completed', 'Treated'].includes(activeVisit.status) && (
             <button type="button" onClick={() => setShowAdmit(true)} className="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-amber-600 hover:bg-amber-700 text-white flex items-center space-x-1"><BedDouble className="w-3 h-3" /><span>Admit</span></button>
           )}
           {activeVisit && activeVisit.status === 'Admitted' && (
@@ -529,6 +540,14 @@ export const NursingStation: React.FC<NursingStationProps> = ({
             <span className="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-indigo-100 text-indigo-700 border border-indigo-200">Ward: {wardName(activeVisit.ward)}</span>
           )}
         </div>
+
+        {activeVisit && !visitConfirmed && !['Treated', 'Discharged', 'Completed'].includes(activeVisit.status) && (
+          <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-800 text-amber-800 dark:text-amber-200 text-xs font-semibold flex-shrink-0">
+            This visit ({activeVisit.id}, {activeVisit.visitDate}) has not been confirmed at Front Desk yet.
+            The patient must be signed in first at <strong>Patient Register → New Visit</strong> — vitals,
+            sending to the doctor and admission stay locked until Front Desk confirms it.
+          </div>
+        )}
 
         {/* Nursing tabs: Vitals | Assessment | Orders (Lab, Pharmacy, Radiology, Physio, Procedures) */}
         <div className="flex items-center space-x-1 overflow-x-auto flex-shrink-0 bg-white dark:bg-dark-card border rounded-xl p-1">

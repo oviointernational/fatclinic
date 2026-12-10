@@ -4,6 +4,7 @@ import { SectionConsumablesPanel } from '../common/SectionConsumablesPanel';
 import { db } from '../../services/db';
 import { useCurrentUser } from '../../context/AuthContext';
 import { useSyncDb } from '../../hooks/useSyncDb';
+import { isFrontDeskConfirmed } from '../../services/consultationAccess';
 import {
   Search,
   CheckCircle2,
@@ -56,7 +57,10 @@ export const PhysiotherapyDashboard: React.FC<PhysiotherapyDashboardProps> = ({
     if (initialTab) setActiveTab(initialTab);
   }, [initialTab]);
 
-  const orders = db.getPhysiotherapyOrders();
+  const orders = db.getPhysiotherapyOrders().filter(o => {
+    const v = db.getVisitById(o.visitId);
+    return !!v && isFrontDeskConfirmed(v);
+  });
   const settings = db.getSettings();
   const consumables = db.getClinicalConsumables().filter(c => c.category === 'Physiotherapy');
   const services = db.getServicePrices().filter(s => s.name.toLowerCase().includes('physio') || s.name.toLowerCase().includes('rehab') || s.name.toLowerCase().includes('traction') || s.name.toLowerCase().includes('therapy'));

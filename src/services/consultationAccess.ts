@@ -5,7 +5,10 @@ import type { Visit } from '../types';
  *
  * The rule is one sentence: a clinician sees every patient, but may only *enter*
  * anything for a patient a nurse has sent to them. Until then the doctor reads
- * the triage notes and the history and nothing else.
+ * the triage notes and the history and nothing else. Upstream of that, Front
+ * Desk must have confirmed the visit itself (`isFrontDeskConfirmed`): an
+ * unconfirmed visit cannot reach nursing's vitals book, let alone the doctor,
+ * so the confirmation check sits in front of the staging check here.
  *
  * This exists as a module because the rule was previously written out four times
  * inside `ConsultationForm.tsx`, as four inline arrays, and the copies had already
@@ -47,9 +50,37 @@ export const DOCTOR_WRITE_STATUSES: readonly VisitStatus[] = [
   'Admitted',
 ];
 
+/** Visit states in which the encounter is over. */
+export const TERMINAL_VISIT_STATUSES: readonly VisitStatus[] = ['Treated', 'Discharged', 'Completed'];
+
+/**
+ * Whether Front Desk has confirmed this visit at Patient Register → New
+ * Visit — signed the patient in, chosen the priced visit type, and raised
+ * its fee.
+ *
+ * The stamp is `frontDeskConfirmedAt`. `visitTypeName` is accepted as the
+ * same confirmation for visits the priced flow created before the stamp
+ * existed: that flow is the only writer that ever sets it, and it sets it in
+ * the same step that raises the fee, so a visit carrying it was confirmed at
+ * Front Desk whether or not anyone stamped it. A visit with neither — a
+ * doctor-scheduled follow-up awaiting its date, or a legacy
+ * initial-registration visit — is on paper only.
+ *
+ * Pure and field-only on purpose: the doctor's gate, the nursing queues,
+ * the department dashboards and the database write methods all ask this one
+ * question about a Visit object, and they must not be able to disagree.
+ */
+export function isFrontDeskConfirmed(visit: Visit | null | undefined): boolean {
+  return !!visit && (!!visit.frontDeskConfirmedAt || !!visit.visitTypeName);
+}
+
+/** Why a visit Front Desk has not confirmed cannot be attended to, in words. */
+export const FRONT_DESK_CONFIRMATION_REASON =
+  'This visit has not been confirmed at Front Desk yet. The patient must first be signed in and the visit confirmed at Front Desk (Patient Register → New Visit) — nursing, the doctor and the departments cannot attend to the patient until then.';
+
 /** True when the doctor may add to this visit's clinical record. */
 export function mayDoctorWrite(visit: Visit | null | undefined): boolean {
-  return !!visit && DOCTOR_WRITE_STATUSES.includes(visit.status);
+  return !!visit && isFrontDeskConfirmed(visit) && DOCTOR_WRITE_STATUSES.includes(visit.status);
 }
 
 /**
@@ -62,6 +93,13 @@ export function mayDoctorWrite(visit: Visit | null | undefined): boolean {
 export function readOnlyReason(visit: Visit | null | undefined): string | null {
   if (!visit) return 'No visit is selected, so there is nothing to record against.';
   if (mayDoctorWrite(visit)) return null;
+  // Front Desk confirmation comes before the staging reasons: a visit that
+  // was never signed in cannot be reached by nursing either, so "wait for
+  // nursing" would send the doctor to a queue the patient is not in. A
+  // closed visit keeps its closed reason — it is over, confirmed or not.
+  if (!isFrontDeskConfirmed(visit) && !TERMINAL_VISIT_STATUSES.includes(visit.status)) {
+    return FRONT_DESK_CONFIRMATION_REASON;
+  }
   switch (visit.status) {
     case 'Awaiting Vitals':
     case 'With Nurse':

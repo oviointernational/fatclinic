@@ -6,7 +6,7 @@ import { useAccess } from '../../hooks/useAccess';
 import { useCurrentUser } from '../../context/AuthContext';
 import { useSyncDb } from '../../hooks/useSyncDb';
 import { aiService } from '../../services/aiService';
-import { mayDoctorWrite, readOnlyReason } from '../../services/consultationAccess';
+import { mayDoctorWrite, readOnlyReason, isFrontDeskConfirmed } from '../../services/consultationAccess';
 import { formatSurgeryHistory, type SurgeryHistoryEntry } from '../../services/surgeryHistory';
 import { classifyExamEntry, isAdditionalFindings } from '../../services/physicalExam';
 import { enteredRows, hasReportedValues, isFinalReport, reportedStatus } from '../../services/labResults';
@@ -908,6 +908,22 @@ export const ConsultationForm: React.FC<ConsultationFormProps> = ({
       clinicalNotes
     }, currentUser);
 
+    // A follow-up the doctor schedules today becomes a PENDING visit for its
+    // date — on paper only, attendable nowhere. When the patient returns,
+    // Front Desk signs them in at Patient Register → New Visit and confirms
+    // that visit (raising its fee) before nursing or this screen can touch
+    // it. Keyed on the 'Next Appointment' entry the Schedule Follow-up
+    // button writes, not on any dated plan item.
+    const nextAppointment = managementEntries.find(m => m.title === 'Next Appointment' && m.date);
+    if (nextAppointment && nextAppointment.date) {
+      db.schedulePendingVisit(
+        patient.id,
+        nextAppointment.date,
+        nextAppointment.body ? `Doctor-scheduled follow-up: ${nextAppointment.body}` : 'Doctor-scheduled follow-up',
+        currentUser
+      );
+    }
+
     if (orderedLabTests.length > 0) {
       const testsToOrder = orderedLabTests.map(item => ({
         id: 'LTO-' + Date.now() + '-' + Math.random().toString(36).substring(2, 6),
@@ -1090,7 +1106,9 @@ export const ConsultationForm: React.FC<ConsultationFormProps> = ({
                       </div>
                       <div className="flex items-center space-x-1.5 flex-shrink-0">
                         {hasScheduled && <span className="px-2 py-0.5 rounded-full text-[9px] font-bold bg-amber-100 text-amber-700 border border-amber-200">Active</span>}
-                        {profileOnly && <span className="px-2 py-0.5 rounded-full text-[9px] font-bold bg-slate-100 text-slate-500 border border-slate-200 flex items-center space-x-1"><Lock className="w-2.5 h-2.5" /><span>Profile only</span></span>}
+                        {latestVisit && !isFrontDeskConfirmed(latestVisit) && !['Treated', 'Completed', 'Discharged'].includes(latestVisit.status)
+                          ? <span className="px-2 py-0.5 rounded-full text-[9px] font-bold bg-amber-100 text-amber-700 border border-amber-300" title="Front Desk must sign the patient in at Patient Register → New Visit before this visit can be attended">Awaiting Front Desk</span>
+                          : profileOnly && <span className="px-2 py-0.5 rounded-full text-[9px] font-bold bg-slate-100 text-slate-500 border border-slate-200 flex items-center space-x-1"><Lock className="w-2.5 h-2.5" /><span>Profile only</span></span>}
                         <button
                           type="button"
                           title="Care progress — what is done / pending"
@@ -1935,6 +1953,11 @@ export const ConsultationForm: React.FC<ConsultationFormProps> = ({
               ) : (
                 <div className="text-[11px] text-slate-400">No follow-up scheduled. Only doctors can create next appointments.</div>
               )}
+              <p className="text-[10px] text-slate-400 mt-2">
+                Saving the consultation records a pending visit for that date. On the day, the patient is
+                signed in and the visit confirmed at Front Desk (Patient Register → New Visit) before
+                nursing, the doctor or any department can attend to them.
+              </p>
             </div>
           </div>
         )}

@@ -5,6 +5,7 @@ import { MedicationRequestsPanel } from './MedicationRequestsPanel';
 import { db } from '../../services/db';
 import { useCurrentUser } from '../../context/AuthContext';
 import { useSyncDb } from '../../hooks/useSyncDb';
+import { isFrontDeskConfirmed } from '../../services/consultationAccess';
 import {
   Package,
   CheckCircle2,
@@ -47,7 +48,10 @@ export const PharmacyDashboard: React.FC<PharmacyDashboardProps> = ({
   const [dispTo, setDispTo] = useState('');
   const [dispSort, setDispSort] = useState<'newest' | 'oldest'>('newest');
 
-  const prescriptions = db.getPrescriptions();
+  const prescriptions = db.getPrescriptions().filter(rx => {
+    const v = db.getVisitById(rx.visitId);
+    return !!v && isFrontDeskConfirmed(v);
+  });
   const medications = db.getMedications();
   const settings = db.getSettings();
 

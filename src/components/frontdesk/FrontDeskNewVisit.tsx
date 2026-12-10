@@ -53,6 +53,9 @@ export const FrontDeskNewVisit: React.FC<FrontDeskNewVisitProps> = ({
   const [selectedBooking, setSelectedBooking] = useState<OnlineBooking | null>(null);
   const [selectedTypeId, setSelectedTypeId] = useState('');
   const [visitDate, setVisitDate] = useState(new Date().toISOString().split('T')[0]);
+  // Confirmation defaults to the current date AND time; both are shown and
+  // editable here because the stamp is what nursing and the doctor work from.
+  const [visitTime, setVisitTime] = useState(new Date().toTimeString().slice(0, 5));
   const [reasonForVisit, setReasonForVisit] = useState('');
   const [typeGroup, setTypeGroup] = useState<(typeof VISIT_GROUPS)[number]>('ALL');
   const [typeSearch, setTypeSearch] = useState('');
@@ -64,6 +67,7 @@ export const FrontDeskNewVisit: React.FC<FrontDeskNewVisitProps> = ({
     invoiceId: string;
     amount: number;
     typeName: string;
+    confirmedExisting?: boolean;
   } | null>(null);
 
   const visitTypes = db.getVisitTypes();
@@ -95,6 +99,23 @@ export const FrontDeskNewVisit: React.FC<FrontDeskNewVisitProps> = ({
     setResult(null);
     setSelectedTypeId(prev => prev || db.getVisitTypes()[0]?.id || '');
   }, [initialPatientId, initialBookingId]);
+
+  // A signed-in patient may already carry a visit that exists but was never
+  // confirmed here — a doctor-scheduled follow-up that has come due, or a
+  // leftover from before registration stopped minting visits. Confirming
+  // that visit in place (stamp + priced type) is the normal path for them,
+  // so it defaults on and can be unticked to start a separate new visit.
+  const pendingVisit = selectedPatient && !selectedBooking
+    ? (db.getVisits(selectedPatient.id).find(v =>
+        !db.isVisitConfirmed(v) && !['Completed', 'Discharged', 'Treated'].includes(v.status)) || null)
+    : null;
+  const [confirmExisting, setConfirmExisting] = useState(false);
+  useEffect(() => {
+    setConfirmExisting(!!pendingVisit);
+    // Keyed on the patient id only: toggling the box off must not be undone
+    // by the next render recomputing the same pending visit.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedPatient?.id]);
 
   const filteredTypes = useMemo(() => {
     const q = typeSearch.trim().toLowerCase();
@@ -145,6 +166,7 @@ export const FrontDeskNewVisit: React.FC<FrontDeskNewVisitProps> = ({
     setSelectedBooking(null);
     setSelectedTypeId('');
     setReasonForVisit('');
+    setConfirmExisting(false);
     setError(null);
   };
 
@@ -172,18 +194,30 @@ export const FrontDeskNewVisit: React.FC<FrontDeskNewVisitProps> = ({
     }
 
     try {
-      const booked = selectedBooking
-        ? db.registerBookingAndStartVisit(selectedBooking.id, chosenType.id, currentUser, {
-            visitDate,
-            reasonForVisit: reasonForVisit.trim() || chosenType.name,
-          })
-        : {
+      const confirmingExisting = confirmExisting && !!pendingVisit && !!selectedPatient && !selectedBooking;
+      const booked = confirmingExisting
+        ? {
             patient: selectedPatient!,
-            ...db.startVisitForPatient(selectedPatient!.id, chosenType.id, currentUser, {
+            ...db.confirmVisitAtFrontDesk(pendingVisit!.id, chosenType.id, currentUser, {
               visitDate,
-              reasonForVisit: reasonForVisit.trim() || chosenType.name,
+              visitTime,
+              reasonForVisit: reasonForVisit.trim() || undefined,
             }),
-          };
+          }
+        : selectedBooking
+          ? db.registerBookingAndStartVisit(selectedBooking.id, chosenType.id, currentUser, {
+              visitDate,
+              visitTime,
+              reasonForVisit: reasonForVisit.trim() || chosenType.name,
+            })
+          : {
+              patient: selectedPatient!,
+              ...db.startVisitForPatient(selectedPatient!.id, chosenType.id, currentUser, {
+                visitDate,
+                visitTime,
+                reasonForVisit: reasonForVisit.trim() || chosenType.name,
+              }),
+            };
 
       setResult({
         patient: booked.patient,
@@ -191,12 +225,16 @@ export const FrontDeskNewVisit: React.FC<FrontDeskNewVisitProps> = ({
         invoiceId: booked.invoice.id,
         amount: booked.invoice.total,
         typeName: chosenType.name,
+        confirmedExisting: confirmingExisting,
       });
       setSelectedPatient(null);
       setSelectedBooking(null);
       setSelectedTypeId('');
       setQuery('');
       setReasonForVisit('');
+      setConfirmExisting(false);
+      setVisitDate(new Date().toISOString().split('T')[0]);
+      setVisitTime(new Date().toTimeString().slice(0, 5));
     } catch (err: any) {
       setError(err?.message || 'The visit could not be started.');
     }
@@ -238,7 +276,7 @@ export const FrontDeskNewVisit: React.FC<FrontDeskNewVisitProps> = ({
             <CheckCircle2 className="w-5 h-5 text-emerald-600 flex-shrink-0 mt-0.5" />
             <div className="text-xs">
               <p className="font-extrabold text-emerald-800 dark:text-emerald-200">
-                Visit started for {result.patient.firstName} {result.patient.lastName} ({result.patient.id})
+                {result.confirmedExisting ? 'Visit confirmed for' : 'Visit started for'} {result.patient.firstName} {result.patient.lastName} ({result.patient.id})
               </p>
               <p className="text-emerald-700 dark:text-emerald-300 mt-1">
                 {result.typeName} • Visit <strong>{result.visitId}</strong> • {settings.currency}
@@ -376,18 +414,46 @@ export const FrontDeskNewVisit: React.FC<FrontDeskNewVisitProps> = ({
           <form onSubmit={handleStartVisit} className="rounded-2xl bg-white dark:bg-dark-card border border-light-border dark:border-dark-border shadow-sm p-4 space-y-3">
             <div>
               <h3 className="text-xs font-extrabold uppercase tracking-wider text-slate-700 dark:text-slate-200">2. Confirm Visit</h3>
-              <p className="text-[10px] text-slate-400 mt-0.5">The selected fee is added to the visit invoice.</p>
+              <p className="text-[10px] text-slate-400 mt-0.5">The selected fee is added to the visit invoice. Until this is confirmed, nursing and the doctor cannot attend to the patient.</p>
             </div>
 
-            <div>
-              <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">Visit date</label>
-              <input
-                type="date"
-                value={visitDate}
-                onChange={e => setVisitDate(e.target.value)}
-                className="w-full px-3 py-2 text-xs rounded-xl bg-slate-50 dark:bg-dark-surface border border-light-border dark:border-dark-border focus:ring-2 focus:ring-emerald-500 focus:outline-none"
-              />
+            {pendingVisit && (
+              <label className="flex items-start space-x-2 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-800 p-3 text-[11px] text-amber-800 dark:text-amber-200 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={confirmExisting}
+                  onChange={e => setConfirmExisting(e.target.checked)}
+                  className="mt-0.5 flex-shrink-0 accent-amber-600"
+                />
+                <span>
+                  <strong>Confirm existing visit {pendingVisit.id}</strong> ({pendingVisit.visitDate}
+                  {pendingVisit.reasonForVisit ? ` — ${pendingVisit.reasonForVisit}` : ''}) instead of starting
+                  a new one. The selected type&rsquo;s fee is raised on it and the patient becomes attendable.
+                </span>
+              </label>
+            )}
+
+            <div className="grid grid-cols-2 gap-2">
+              <div>
+                <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">Visit date</label>
+                <input
+                  type="date"
+                  value={visitDate}
+                  onChange={e => setVisitDate(e.target.value)}
+                  className="w-full px-3 py-2 text-xs rounded-xl bg-slate-50 dark:bg-dark-surface border border-light-border dark:border-dark-border focus:ring-2 focus:ring-emerald-500 focus:outline-none"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">Visit time</label>
+                <input
+                  type="time"
+                  value={visitTime}
+                  onChange={e => setVisitTime(e.target.value)}
+                  className="w-full px-3 py-2 text-xs rounded-xl bg-slate-50 dark:bg-dark-surface border border-light-border dark:border-dark-border focus:ring-2 focus:ring-emerald-500 focus:outline-none"
+                />
+              </div>
             </div>
+            <p className="text-[10px] text-slate-400 -mt-1">Defaults to the current date and time. Adjust only for a scheduled visit being confirmed for its appointment date.</p>
             <div>
               <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">Reason / notes (optional)</label>
               <input
@@ -408,6 +474,10 @@ export const FrontDeskNewVisit: React.FC<FrontDeskNewVisitProps> = ({
                 <span className="font-black text-emerald-600 text-sm">
                   {settings.currency}{(chosenType?.price || 0).toLocaleString()}
                 </span>
+              </div>
+              <div className="flex items-center justify-between">
+                <span className="text-slate-500">Date &amp; time</span>
+                <span className="font-bold text-slate-800 dark:text-slate-100">{visitDate} {visitTime}</span>
               </div>
               <div className="flex items-center justify-between">
                 <span className="text-slate-500">Patient</span>
@@ -527,14 +597,14 @@ export const FrontDeskNewVisit: React.FC<FrontDeskNewVisitProps> = ({
       </div>
 
       {/*
-        Registration stays inside this screen and skips the generic initial
-        triage visit: the patient is selected here, then the priced visit below
-        becomes the one encounter tab for this arrival.
+        Registration stays inside this screen and creates no visit of its
+        own: the new patient is selected here, and the priced confirmation
+        below is the one encounter tab for this arrival. A registered patient
+        is not attendable anywhere until that confirmation happens.
       */}
       <PatientRegistration
         isOpen={isRegistrationOpen}
         onClose={() => setIsRegistrationOpen(false)}
-        createInitialVisit={false}
         onSuccess={patient => {
           pickPatient(patient);
           setQuery(patient.id);

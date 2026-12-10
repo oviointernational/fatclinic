@@ -63,6 +63,7 @@ import {
 import { computeBmi, normaliseHeight } from './vitalsLimits';
 import { applyStatusChange, statusAuditDetail } from './labResults';
 import { hasPermission } from './permissions';
+import { isFrontDeskConfirmed } from './consultationAccess';
 
 const STORAGE_KEYS = {
   SETTINGS: 'fatclinic_settings',
@@ -637,8 +638,7 @@ class FatClinicDatabase {
 
   public registerPatient(
     patientData: Omit<Patient, 'id' | 'registeredAt'>,
-    creator: User,
-    options: { createInitialVisit?: boolean } = {}
+    creator: User
   ): Patient {
     const currentYear = new Date().getFullYear();
     const count = this.patients.length + 1;
@@ -653,22 +653,12 @@ class FatClinicDatabase {
     this.patients = [newPatient, ...this.patients];
     saveStorage(STORAGE_KEYS.PATIENTS, this.patients);
 
-    // Registration from the directory starts an initial triage visit. A caller
-    // that is about to start a specific, priced visit type (Front Desk's Patient
-    // Register -> New Visit, or an online-booking check-in) passes
-    // `createInitialVisit: false` so the patient does not end up with two visits
-    // for the same arrival.
-    const initialVisit = options.createInitialVisit === false
-      ? null
-      : this.createVisit({
-          patientId: newPatient.id,
-          visitDate: new Date().toISOString().split('T')[0],
-          visitTime: new Date().toTimeString().slice(0, 5),
-          visitType: 'New Visit',
-          status: 'Awaiting Vitals',
-          reasonForVisit: 'Initial Registration & Triage'
-        }, creator);
-
+    // Registration deliberately creates NO visit. It used to mint an unpriced
+    // 'Awaiting Vitals' encounter here, which put a brand-new patient straight
+    // into the nursing queue without Front Desk ever signing them in or
+    // choosing a visit type. Registration now only makes the person; the
+    // visit is confirmed afterwards at Patient Register → New Visit, which is
+    // where every registration caller already lands the user.
     this.log({
       userId: creator.id,
       userName: creator.name,
@@ -677,9 +667,7 @@ class FatClinicDatabase {
       patientName: `${newPatient.firstName} ${newPatient.lastName}`,
       action: 'REGISTER_PATIENT',
       category: 'PATIENT',
-      details: `Registered new patient ${newPatient.firstName} ${newPatient.lastName} (${newPatient.id}).${
-        initialVisit ? ` Initial visit ${initialVisit.id} created.` : ''
-      }`
+      details: `Registered new patient ${newPatient.firstName} ${newPatient.lastName} (${newPatient.id}). Visit to be confirmed at Front Desk (Patient Register → New Visit).`
     });
 
     this.notify();
@@ -714,6 +702,31 @@ class FatClinicDatabase {
 
   public getVisitById(visitId: string): Visit | undefined {
     return this.visits.find(v => v.id === visitId);
+  }
+
+  /**
+   * Whether Front Desk has confirmed this visit at Patient Register → New
+   * Visit. Delegates to the one pure rule in consultationAccess so the
+   * database layer and every screen ask the same question the same way.
+   */
+  public isVisitConfirmed(visit: Visit | string | null | undefined): boolean {
+    const resolved = typeof visit === 'string' ? this.getVisitById(visit) : visit;
+    return isFrontDeskConfirmed(resolved);
+  }
+
+  /**
+   * Backstop for the clinical write methods below. The screens gate their
+   * queues and disable their buttons, but a gate that only exists on a
+   * screen is a gate with no door in it — the same lesson consultationAccess
+   * records — so the write itself refuses an unconfirmed visit too.
+   */
+  private assertFrontDeskConfirmed(visitId: string, actionLabel: string): Visit {
+    const visit = this.getVisitById(visitId);
+    if (!visit) throw new Error(`Visit ${visitId} was not found, so ${actionLabel.toLowerCase()} cannot be recorded against it.`);
+    if (!isFrontDeskConfirmed(visit)) {
+      throw new Error(`${actionLabel} cannot be done until Front Desk confirms this visit (Patient Register → New Visit). Visit ${visit.id} (${visit.visitDate}) has not been signed in yet.`);
+    }
+    return visit;
   }
 
   public createVisit(visitData: Omit<Visit, 'id'>, creator: User): Visit {
@@ -773,7 +786,7 @@ class FatClinicDatabase {
     patientId: string,
     visitTypeServiceId: string,
     officer: User,
-    options: { visitDate?: string; reasonForVisit?: string } = {}
+    options: { visitDate?: string; visitTime?: string; reasonForVisit?: string } = {}
   ): { visit: Visit; invoice: Invoice } {
     const patient = this.getPatientById(patientId);
     if (!patient) throw new Error(`Patient ${patientId} was not found.`);
@@ -793,9 +806,13 @@ class FatClinicDatabase {
     const visit = this.createVisit({
       patientId: patient.id,
       visitDate,
-      visitTime: new Date().toTimeString().slice(0, 5),
+      visitTime: options.visitTime || new Date().toTimeString().slice(0, 5),
       visitType: this.legacyVisitTypeFor(service.name),
       visitTypeName: service.name,
+      // The Front Desk stamp: this call IS the Patient Register → New Visit
+      // confirmation, so the visit is attendable from the moment it exists.
+      frontDeskConfirmedAt: new Date().toISOString(),
+      frontDeskConfirmedBy: `${officer.name} (${officer.role})`,
       status: 'Awaiting Vitals',
       reasonForVisit: options.reasonForVisit || service.name
     }, officer);
@@ -816,7 +833,134 @@ class FatClinicDatabase {
     return { visit, invoice };
   }
 
+  /**
+   * Record a visit a doctor has scheduled for a future date — as a PENDING
+   * visit, not an attendable one. It carries no confirmation stamp and no
+   * fee, so it sits in no clinical queue; on its date the patient is signed
+   * in at Patient Register → New Visit and Front Desk confirms this very
+   * visit with `confirmVisitAtFrontDesk`. Re-scheduling the same date
+   * returns the pending visit already on the books rather than stacking
+   * duplicates every time the consultation is re-saved.
+   */
+  public schedulePendingVisit(
+    patientId: string,
+    visitDate: string,
+    reasonForVisit: string,
+    scheduler: User
+  ): Visit {
+    const patient = this.getPatientById(patientId);
+    if (!patient) throw new Error(`Patient ${patientId} was not found.`);
+    // Any visit already on the books for that date at 'Awaiting Vitals' —
+    // pending or already Front Desk-confirmed — satisfies the booking. The
+    // confirmed case matters on the day itself: the scheduled visit was
+    // confirmed that morning, and the returning consultation still carries
+    // its Next Appointment entry, so re-saving must not stack a second,
+    // pending duplicate beside the visit being attended.
+    const existing = this.visits.find(v =>
+      v.patientId === patientId &&
+      v.visitDate === visitDate &&
+      v.status === 'Awaiting Vitals'
+    );
+    if (existing) return existing;
+    return this.createVisit({
+      patientId: patient.id,
+      visitDate,
+      // Placeholder opening time; Front Desk stamps the real arrival time
+      // when the scheduled visit is confirmed on the day.
+      visitTime: '09:00',
+      visitType: 'Follow-up',
+      status: 'Awaiting Vitals',
+      reasonForVisit
+    }, scheduler);
+  }
+
+  /**
+   * Confirm an EXISTING unconfirmed visit at Front Desk, in place: stamp it,
+   * price it, and make it attendable without minting a second encounter for
+   * the same arrival. This is the confirmation step for a doctor-scheduled
+   * follow-up (`schedulePendingVisit`) and for legacy visits left behind by
+   * the old initial-registration behaviour. The date/time default to the
+   * visit's own — the Patient Register screen passes today's date and the
+   * current time, so a walk-in confirmation is stamped with its arrival.
+   */
+  public confirmVisitAtFrontDesk(
+    visitId: string,
+    visitTypeServiceId: string,
+    officer: User,
+    options: { visitDate?: string; visitTime?: string; reasonForVisit?: string } = {}
+  ): { visit: Visit; invoice: Invoice } {
+    const visit = this.getVisitById(visitId);
+    if (!visit) throw new Error(`Visit ${visitId} was not found.`);
+    if (isFrontDeskConfirmed(visit)) {
+      throw new Error(`Visit ${visit.id} is already confirmed at Front Desk. Start a new visit for a further encounter.`);
+    }
+    const service = this.getVisitTypeById(visitTypeServiceId);
+    if (!service || !service.active) {
+      throw new Error('Choose an active visit type from the synced price catalogue.');
+    }
+    if (!this.canCreateVisit(officer)) {
+      throw new Error('Confirming a visit requires the "Create visit / encounter tabs" permission.');
+    }
+    if (!this.canAddBill(officer)) {
+      throw new Error('This visit type carries a fee, so it also requires the "Add bill items" permission.');
+    }
+
+    const confirmedAt = new Date().toISOString();
+    const confirmed: Visit = {
+      ...visit,
+      visitDate: options.visitDate || visit.visitDate,
+      visitTime: options.visitTime || visit.visitTime,
+      visitType: this.legacyVisitTypeFor(service.name),
+      visitTypeName: service.name,
+      frontDeskConfirmedAt: confirmedAt,
+      frontDeskConfirmedBy: `${officer.name} (${officer.role})`,
+      reasonForVisit: options.reasonForVisit?.trim() || visit.reasonForVisit || service.name,
+    };
+    this.visits = this.visits.map(v => v.id === visit.id ? confirmed : v);
+    saveStorage(STORAGE_KEYS.VISITS, this.visits);
+
+    const invoice = this.createFrontDeskBill(
+      visit.patientId,
+      visit.id,
+      [{
+        serviceCategory: service.category,
+        description: service.name,
+        quantity: 1,
+        unitPrice: service.price
+      }],
+      false,
+      officer
+    );
+
+    const patient = this.getPatientById(visit.patientId);
+    this.log({
+      userId: officer.id,
+      userName: officer.name,
+      userRole: officer.role,
+      patientId: visit.patientId,
+      patientName: patient ? `${patient.firstName} ${patient.lastName}` : undefined,
+      action: 'CONFIRM_VISIT',
+      category: 'PATIENT',
+      details: `Front Desk confirmed visit ${visit.id} (${service.name}) for ${confirmed.visitDate} ${confirmed.visitTime}. Fee ${this.settings.currency}${service.price.toLocaleString()} raised on invoice ${invoice.id}.`
+    });
+    this.notify();
+    return { visit: confirmed, invoice };
+  }
+
   public updateVisitStatus(visitId: string, status: Visit['status'], modifier: User): void {
+    // Clinical progression requires a confirmed visit. Closing a visit
+    // (Treated / Discharged / Completed) stays allowed — clearing a stale
+    // unconfirmed encounter off the books is administration, not attendance.
+    const CLINICAL_PROGRESSION: Visit['status'][] = [
+      'Awaiting Vitals', 'With Nurse', 'Awaiting Physician', 'With Doctor',
+      'In Consultation', 'Awaiting Lab', 'Awaiting Pharmacy', 'Awaiting Payment', 'Admitted',
+    ];
+    if (CLINICAL_PROGRESSION.includes(status)) {
+      const target = this.getVisitById(visitId);
+      if (target && !isFrontDeskConfirmed(target)) {
+        throw new Error(`This visit cannot move to "${status}" until Front Desk confirms it (Patient Register → New Visit). Visit ${visitId} has not been signed in yet.`);
+      }
+    }
     this.visits = this.visits.map(v => {
       if (v.id !== visitId) return v;
       const patch: Partial<Visit> = { status };
@@ -832,6 +976,7 @@ class FatClinicDatabase {
     if (!ward || !ward.trim()) throw new Error('A ward must be specified to admit a patient.');
     const visit = this.visits.find(v => v.id === visitId);
     if (!visit) throw new Error(`Visit ${visitId} not found`);
+    this.assertFrontDeskConfirmed(visitId, 'Admission');
     this.visits = this.visits.map(v =>
       v.id === visitId
         ? {
@@ -867,6 +1012,7 @@ class FatClinicDatabase {
   }
 
   public recordVitals(vitalsData: Omit<Vitals, 'id' | 'recordedAt' | 'bmi' | 'bmiCategory'>, nurse: User): Vitals {
+    this.assertFrontDeskConfirmed(vitalsData.visitId, 'Recording vitals');
     // BMI and its category come from vitalsLimits, which is also what the form
     // validates against. They used to be computed here, in a second place, from
     // ranges the form never knew about: a weight and height that are each fine
@@ -926,6 +1072,7 @@ class FatClinicDatabase {
   }
 
   public saveConsultation(consultationData: Omit<Consultation, 'id' | 'consultationDate'>, physician: User): Consultation {
+    this.assertFrontDeskConfirmed(consultationData.visitId, 'Writing a consultation');
     const existingIndex = this.consultations.findIndex(c => c.visitId === consultationData.visitId);
     let result: Consultation;
 
@@ -1004,6 +1151,7 @@ class FatClinicDatabase {
   }
 
   public createLabRequest(requestData: Omit<LabRequest, 'id' | 'requestedAt'>, physician: User): LabRequest {
+    this.assertFrontDeskConfirmed(requestData.visitId, 'Ordering laboratory tests');
     const id = `LAB-REQ-${Date.now().toString().slice(-6)}`;
     const newRequest: LabRequest = {
       ...requestData,
@@ -1053,6 +1201,8 @@ class FatClinicDatabase {
     comments?: string,
     criticalAlert?: boolean
   ): void {
+    const request = this.labRequests.find(r => r.id === requestId);
+    if (request) this.assertFrontDeskConfirmed(request.visitId, 'Laboratory work');
     this.labRequests = this.labRequests.map(req => {
       if (req.id !== requestId) return req;
       const updatedTests = req.tests.map(t => {
@@ -1123,6 +1273,7 @@ class FatClinicDatabase {
   }
 
   public createPrescription(rxData: Omit<Prescription, 'id' | 'prescribedAt'>, physician: User): Prescription {
+    this.assertFrontDeskConfirmed(rxData.visitId, 'Issuing a prescription');
     const id = `RX-${Date.now().toString().slice(-6)}`;
     const newRx: Prescription = {
       ...rxData,
@@ -1161,6 +1312,8 @@ class FatClinicDatabase {
     pharmacistNotes: string, 
     pharmacist: User
   ): void {
+    const existingRx = this.prescriptions.find(r => r.id === rxId);
+    if (existingRx) this.assertFrontDeskConfirmed(existingRx.visitId, 'Dispensing medication');
     let drugToDeduct: { medId: string; qty: number } | null = null;
 
     this.prescriptions = this.prescriptions.map(rx => {
@@ -1533,9 +1686,8 @@ class FatClinicDatabase {
   }
 
   private patientFromBooking(booking: OnlineBooking, officerUser: User): Patient {
-    // `createInitialVisit: false` because both check-in paths below create the
-    // real visit themselves. Registering first then creating a second visit is
-    // how a single arrival ended up with two encounter tabs.
+    // Registration creates no visit (see registerPatient); the priced
+    // check-in below creates the one confirmed visit for this arrival.
     return this.registerPatient({
       firstName: booking.firstName,
       middleName: booking.middleName,
@@ -1550,7 +1702,7 @@ class FatClinicDatabase {
       emergencyContact: booking.phone,
       allergies: [],
       alerts: [`Pre-registered online (${booking.patientCode})`]
-    }, officerUser, { createInitialVisit: false });
+    }, officerUser);
   }
 
   /**
@@ -1561,7 +1713,7 @@ class FatClinicDatabase {
     bookingIdOrCode: string,
     visitTypeServiceId: string,
     officerUser: User,
-    options: { visitDate?: string; reasonForVisit?: string } = {}
+    options: { visitDate?: string; visitTime?: string; reasonForVisit?: string } = {}
   ): { patient: Patient; visit: Visit; invoice: Invoice } {
     const booking = this.onlineBookings.find(b => b.id === bookingIdOrCode || b.patientCode.toUpperCase() === bookingIdOrCode.trim().toUpperCase());
     if (!booking) throw new Error('Online booking record not found');
@@ -1582,6 +1734,7 @@ class FatClinicDatabase {
     const patient = this.patientFromBooking(booking, officerUser);
     const { visit, invoice } = this.startVisitForPatient(patient.id, service.id, officerUser, {
       visitDate: options.visitDate,
+      visitTime: options.visitTime,
       reasonForVisit: options.reasonForVisit || booking.reasonForAppointment,
     });
 
@@ -1675,6 +1828,7 @@ class FatClinicDatabase {
   }
 
   public createRadiologyOrder(orderData: Omit<RadiologyOrder, 'id' | 'orderedAt' | 'status'>, user: User): RadiologyOrder {
+    this.assertFrontDeskConfirmed(orderData.visitId, 'Ordering radiology');
     // A suffix, not just the clock: a consultation can request several scans in
     // one save, and two rows in the same millisecond would otherwise share an id
     // (and an invoice item, since the item is keyed off it).
@@ -1724,6 +1878,7 @@ class FatClinicDatabase {
   }
 
   public createPhysiotherapyOrder(orderData: Omit<PhysiotherapyOrder, 'id' | 'orderedAt' | 'status'>, user: User): PhysiotherapyOrder {
+    this.assertFrontDeskConfirmed(orderData.visitId, 'Ordering physiotherapy');
     const id = `PT-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
     const newOrder: PhysiotherapyOrder = {
       ...orderData,
@@ -1763,12 +1918,16 @@ class FatClinicDatabase {
   }
 
   public updateRadiologyOrderStatus(orderId: string, status: RadiologyOrder['status'], user: User): void {
+    const order = this.radiologyOrders.find(o => o.id === orderId);
+    if (order) this.assertFrontDeskConfirmed(order.visitId, 'Radiology work');
     this.radiologyOrders = this.radiologyOrders.map(ord => ord.id === orderId ? { ...ord, status } : ord);
     saveStorage(STORAGE_KEYS.RADIOLOGY_ORDERS, this.radiologyOrders);
     this.notify();
   }
 
   public saveRadiologyReport(orderId: string, reportData: { findings: string; impression: string; filmSize?: string; contrastUsed?: boolean }, user: User): void {
+    const order = this.radiologyOrders.find(o => o.id === orderId);
+    if (order) this.assertFrontDeskConfirmed(order.visitId, 'Radiology reporting');
     this.radiologyOrders = this.radiologyOrders.map(ord => {
       if (ord.id === orderId) {
         return {
@@ -1794,12 +1953,16 @@ class FatClinicDatabase {
   }
 
   public updatePhysiotherapyOrderStatus(orderId: string, status: PhysiotherapyOrder['status'], user: User): void {
+    const order = this.physiotherapyOrders.find(o => o.id === orderId);
+    if (order) this.assertFrontDeskConfirmed(order.visitId, 'Physiotherapy work');
     this.physiotherapyOrders = this.physiotherapyOrders.map(ord => ord.id === orderId ? { ...ord, status } : ord);
     saveStorage(STORAGE_KEYS.PHYSIOTHERAPY_ORDERS, this.physiotherapyOrders);
     this.notify();
   }
 
   public recordPhysiotherapySession(orderId: string, sessionData: { progressNotes: string; sessionsCompleted: number; status?: PhysiotherapyOrder['status'] }, user: User): void {
+    const order = this.physiotherapyOrders.find(o => o.id === orderId);
+    if (order) this.assertFrontDeskConfirmed(order.visitId, 'Physiotherapy treatment');
     this.physiotherapyOrders = this.physiotherapyOrders.map(ord => {
       if (ord.id === orderId) {
         return {
@@ -1985,6 +2148,10 @@ class FatClinicDatabase {
     if (item.currentStock < quantity) {
       throw new Error(`Insufficient stock for ${item.name}. Available: ${item.currentStock}, requested: ${quantity}.`);
     }
+    // Patient-linked usage is part of attending to that patient, so it waits
+    // for Front Desk confirmation like every other clinical act. Unlinked
+    // ward stock usage stays allowed.
+    if (opts?.visitId) this.assertFrontDeskConfirmed(opts.visitId, 'Logging patient consumable usage');
     const section = opts?.section || item.category;
     const totalCharge = item.unitPrice * quantity;
 

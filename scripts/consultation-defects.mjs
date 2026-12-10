@@ -91,10 +91,24 @@ const DEFECTS = [
     // Inverting the predicate is the mistake that makes everything read-only at
     // once, and it is the natural "simplification" of a two-branch function.
     from: `export function mayDoctorWrite(visit: Visit | null | undefined): boolean {
-  return !!visit && DOCTOR_WRITE_STATUSES.includes(visit.status);
+  return !!visit && isFrontDeskConfirmed(visit) && DOCTOR_WRITE_STATUSES.includes(visit.status);
 }`,
     to: `export function mayDoctorWrite(visit: Visit | null | undefined): boolean {
-  return !!visit && !DOCTOR_WRITE_STATUSES.includes(visit.status);
+  return !!visit && !isFrontDeskConfirmed(visit) && DOCTOR_WRITE_STATUSES.includes(visit.status);
+}`,
+    count: 1,
+  },
+  {
+    file: 'access',
+    name: 'Front Desk confirmation is dropped from the doctor gate',
+    // A visit nobody signed in at Patient Register → New Visit — scheduled
+    // by a doctor for a future date, or left over from registration — must
+    // not become writable just because its status reached a doctor stage.
+    from: `export function mayDoctorWrite(visit: Visit | null | undefined): boolean {
+  return !!visit && isFrontDeskConfirmed(visit) && DOCTOR_WRITE_STATUSES.includes(visit.status);
+}`,
+    to: `export function mayDoctorWrite(visit: Visit | null | undefined): boolean {
+  return !!visit && DOCTOR_WRITE_STATUSES.includes(visit.status);
 }`,
     count: 1,
   },

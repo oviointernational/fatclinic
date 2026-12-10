@@ -946,7 +946,11 @@ section('the clinical dashboard counts the dates it says it counts');
 
 // A small clinic, on known dates, with known states.
 const V = (id, patientId, visitDate, status, extra = {}) => ({
-  id, patientId, visitDate, visitTime: '09:00', visitType: 'Routine', status, ...extra,
+  // These fixtures are encounters in the clinical flow, which means Front
+  // Desk confirmed them; an unconfirmed visit belongs to no queue at all
+  // (asserted below).
+  id, patientId, visitDate, visitTime: '09:00', visitType: 'Routine', status,
+  frontDeskConfirmedAt: '2026-09-27T08:00:00.000Z', ...extra,
 });
 
 const FLOW_VISITS = [
@@ -967,6 +971,19 @@ check('today includes an encounter from today', todayCounts.doctor === 1,
   `doctor=${todayCounts.doctor}`);
 check('today counts the three separate queues correctly',
   todayCounts.triage === 1 && todayCounts.lab === 1, JSON.stringify(todayCounts));
+check('a visit Front Desk has not confirmed is in no clinical queue',
+  clinicalGroupCounts([
+    V('vx', 'px', '2026-10-01', 'Awaiting Vitals', { frontDeskConfirmedAt: undefined }),
+    V('vy', 'py', '2026-10-01', 'With Doctor', { frontDeskConfirmedAt: undefined }),
+  ], today).triage === 0 &&
+  clinicalGroupCounts([
+    V('vx', 'px', '2026-10-01', 'Awaiting Vitals', { frontDeskConfirmedAt: undefined }),
+    V('vy', 'py', '2026-10-01', 'With Doctor', { frontDeskConfirmedAt: undefined }),
+  ], today).doctor === 0);
+check('but a closed visit still counts as history whether or not it was stamped',
+  clinicalGroupCounts([
+    V('vz', 'pz', '2026-10-01', 'Discharged', { frontDeskConfirmedAt: undefined }),
+  ], today).discharged === 1);
 
 // September. The queue cards must move; that is the whole point of the control.
 const september = buildWindow({ mode: 'custom', from: '2026-09-01', to: '2026-09-30' }).window;

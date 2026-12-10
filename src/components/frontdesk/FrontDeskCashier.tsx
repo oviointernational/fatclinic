@@ -192,9 +192,15 @@ export const FrontDeskCashier: React.FC<FrontDeskCashierProps> = ({ onOpenProfil
     alert('There is no bill or receipt to print yet.');
   };
 
-  // Push to nurse
+  // Push to nurse. Only a Front Desk-confirmed visit may enter the nursing
+  // queue; an unconfirmed one must be signed in at Patient Register → New
+  // Visit first (which is also what raises its fee).
   const handlePushToNurse = () => {
     if (!selectedPatient || !latestVisit) return;
+    if (!db.isVisitConfirmed(latestVisit)) {
+      alert(`Visit ${latestVisit.id} has not been confirmed yet. Confirm it at Patient Register → New Visit before pushing the patient to nursing.`);
+      return;
+    }
     db.updateVisitStatus(latestVisit.id, 'With Nurse', currentUser);
   };
 

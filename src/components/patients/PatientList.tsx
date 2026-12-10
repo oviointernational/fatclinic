@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { Patient, Visit } from '../../types';
 import { db } from '../../services/db';
 import { useSyncDb } from '../../hooks/useSyncDb';
+import { isFrontDeskConfirmed } from '../../services/consultationAccess';
 import {
   Activity,
   Calendar,
@@ -103,10 +104,12 @@ export const PatientList: React.FC<PatientListProps> = ({
     });
   }, [syncTick]);
 
+  // The doctor/nurse queues count only Front Desk-confirmed visits: an
+  // unconfirmed visit is nobody's queue yet, whatever its status says.
   const doctorQueueCount = baseRows.filter(row =>
-    row.active && DOCTOR_STATUSES.includes(row.active.status)).length;
+    row.active && isFrontDeskConfirmed(row.active) && DOCTOR_STATUSES.includes(row.active.status)).length;
   const nurseQueueCount = baseRows.filter(row =>
-    row.active && NURSE_STATUSES.includes(row.active.status)).length;
+    row.active && isFrontDeskConfirmed(row.active) && NURSE_STATUSES.includes(row.active.status)).length;
   const todayVisitCount = baseRows.filter(row =>
     row.visits.some(visit => visit.visitDate === today)).length;
 
@@ -137,11 +140,12 @@ export const PatientList: React.FC<PatientListProps> = ({
       if (trackView === 'date') {
         focus = row.visits.find(visit => visit.visitDate === dateFilter);
       } else if (trackView === 'doctor') {
-        // Only the current encounter counts. A completed visit from last month
-        // is not somebody still waiting for a doctor.
-        focus = row.active && DOCTOR_STATUSES.includes(row.active.status) ? row.active : undefined;
+        // Only the current, Front Desk-confirmed encounter counts. A completed
+        // visit from last month is not somebody still waiting for a doctor,
+        // and neither is a scheduled visit nobody has signed in yet.
+        focus = row.active && isFrontDeskConfirmed(row.active) && DOCTOR_STATUSES.includes(row.active.status) ? row.active : undefined;
       } else if (trackView === 'nurse') {
-        focus = row.active && NURSE_STATUSES.includes(row.active.status) ? row.active : undefined;
+        focus = row.active && isFrontDeskConfirmed(row.active) && NURSE_STATUSES.includes(row.active.status) ? row.active : undefined;
       } else {
         focus = row.active || row.latest;
       }
@@ -354,6 +358,13 @@ export const PatientList: React.FC<PatientListProps> = ({
                             <div className="mt-1 font-bold text-slate-800 dark:text-slate-100">
                               {focus.visitTypeName || focus.visitType}
                             </div>
+                            {!isFrontDeskConfirmed(focus) && !TERMINAL_STATUSES.includes(focus.status) && (
+                              <div className="mt-1" title="Front Desk must sign the patient in at Patient Register → New Visit before nursing, the doctor or any department can attend">
+                                <span className="text-[9px] font-extrabold px-1.5 py-0.5 rounded bg-amber-100 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300 border border-amber-300 dark:border-amber-800">
+                                  Awaiting Front Desk confirmation
+                                </span>
+                              </div>
+                            )}
                             <div className="text-[10px] text-slate-400 font-mono">
                               {focus.id}
                             </div>
@@ -364,7 +375,7 @@ export const PatientList: React.FC<PatientListProps> = ({
                               No visit yet
                             </span>
                             <div className="mt-1 text-[10px] text-slate-400">
-                              Register and choose a visit type to start one.
+                              Registered — confirm the visit at Patient Register → New Visit to make the patient attendable.
                             </div>
                           </div>
                         )}

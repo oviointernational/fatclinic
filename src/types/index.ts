@@ -109,6 +109,18 @@ export interface Visit {
    * the priced name that was selected and billed.
    */
   visitTypeName?: string;
+  /**
+   * When Front Desk signed this visit in at Patient Register → New Visit and
+   * who confirmed it. A visit without this stamp (registration no longer
+   * creates one, and a doctor's scheduled follow-up starts without it) has
+   * not been confirmed yet, and no clinical stage — nursing vitals, doctor,
+   * laboratory, pharmacy, radiology, physiotherapy — may attend to it until
+   * Front Desk stamps it. Visits created by the priced flow before this stamp
+   * existed carry `visitTypeName` instead, which `isFrontDeskConfirmed`
+   * treats as the same confirmation.
+   */
+  frontDeskConfirmedAt?: string;
+  frontDeskConfirmedBy?: string;
   status: 
     | 'Awaiting Vitals' 
     | 'With Nurse' 

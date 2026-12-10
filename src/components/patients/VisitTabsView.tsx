@@ -4,6 +4,7 @@ import { db } from '../../services/db';
 import { useAccess } from '../../hooks/useAccess';
 import { useSyncDb } from '../../hooks/useSyncDb';
 import { isFinalReport, reportedStatus } from '../../services/labResults';
+import { isFrontDeskConfirmed } from '../../services/consultationAccess';
 import { 
   Calendar, 
   Plus, 
@@ -94,6 +95,24 @@ export const VisitTabsView: React.FC<VisitTabsViewProps> = ({
           )}
         </div>
       </div>
+
+      {activeVisit && !isFrontDeskConfirmed(activeVisit) && !['Completed', 'Discharged', 'Treated'].includes(activeVisit.status) && (
+        <div className="mx-6 mt-3 p-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-800 text-amber-800 dark:text-amber-200 text-xs font-semibold flex flex-wrap items-center justify-between gap-2 flex-shrink-0">
+          <span>
+            Visit {activeVisit.id} ({activeVisit.visitDate}) exists but has not been confirmed at Front Desk yet —
+            this patient cannot be attended by nursing, a doctor or the departments until it is.
+          </span>
+          {canStartVisit && (
+            <button
+              onClick={() => onStartNewVisit?.(patient)}
+              className="px-3 py-1.5 rounded-lg text-[11px] font-bold bg-amber-600 hover:bg-amber-700 text-white flex items-center space-x-1 flex-shrink-0"
+            >
+              <CheckCircle2 className="w-3.5 h-3.5" />
+              <span>Confirm at Front Desk</span>
+            </button>
+          )}
+        </div>
+      )}
 
       {/* Dynamic Visit Dates Multi-Tabs Bar */}
       <div className="px-6 bg-slate-50 dark:bg-dark-surface/40 border-b border-light-border dark:border-dark-border flex items-center space-x-2 overflow-x-auto py-2">
